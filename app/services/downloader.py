@@ -1,9 +1,7 @@
-"""Servicios de descarga multimedia con patrón Strategy y gestión segura de archivos."""
+"""Servicios de descarga, vista previa, colecciones, errores humanos y registro de actividad."""
 
 from __future__ import annotations
 
-import asyncio
-import importlib.util
 import json
 import os
 import re
@@ -18,26 +16,37 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from starlette.concurrency import run_in_threadpool
 
 from app.schemas import (
+    ActivityLogEntry,
     BrowserType,
+    CollectionItem,
     DownloadedFileInfo,
     DownloadJobResponse,
     DownloadMode,
     DownloadRequest,
     DownloadStatus,
-    EngineType,
+    HumanErrorInfo,
+    LogLevel,
+    PreviewMediaItem,
+    PreviewRequest,
+    PreviewResponse,
     QualityOption,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DOWNLOADS_DIR = (BASE_DIR / "downloads").resolve()
 HISTORY_FILE = DOWNLOADS_DIR / ".history.json"
-MAX_HISTORY_ITEMS = 50
+COLLECTIONS_FILE = DOWNLOADS_DIR / ".collections.json"
+ACTIVITY_LOG_FILE = DOWNLOADS_DIR / ".activity_log.json"
+
+MAX_HISTORY_ITEMS = 80
+MAX_LOG_ENTRIES = 250
 PROCESS_TIMEOUT_SECONDS = 600
+PREVIEW_TIMEOUT_SECONDS = 45
 
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -63,12 +72,12 @@ class StrategyOutcome:
     """Resultado interno de la ejecución de una estrategia de descarga."""
 
     success: bool
-    engine: EngineType
+    used_gallery_engine: bool = False
     stderr_log: str = ""
     stdout_log: str = ""
     cookie_warning: str | None = None
     should_fallback: bool = False
-    error_message: str | None = None
+    error_info: HumanErrorInfo | None = None
 
 
 def ensure_downloads_dir() -> Path:
@@ -77,7 +86,27 @@ def ensure_downloads_dir() -> Path:
     return DOWNLOADS_DIR
 
 
-def sanitize_filename(filename: str, fallback_stem: str = "media_file") -> str:
+def detect_platform_name(url: str) -> str:
+    """Identifica el nombre amigable de la plataforma a partir de la URL."""
+    host = (urlparse(url).hostname or "").lower()
+    if "youtube.com" in host or "youtu.be" in host:
+        return "YouTube"
+    if "twitter.com" in host or "x.com" in host:
+        return "X (Twitter)"
+    if "instagram.com" in host:
+        return "Instagram"
+    if "tiktok.com" in host:
+        return "TikTok"
+    if "reddit.com" in host or "redd.it" in host:
+        return "Reddit"
+    if "twitch.tv" in host:
+        return "Twitch"
+    if "vimeo.com" in host:
+        return "Vimeo"
+    return host.replace("www.", "") or "Web"
+
+
+def sanitize_filename(filename: str, fallback_stem: str = "archivo_multimedia") -> str:
     """Limpia un nombre de archivo eliminando caracteres peligrosos o reservados."""
     raw_path = Path(filename)
     suffix = re.sub(r"[^a-zA-Z0-9.]", "", raw_path.suffix)[:16]
@@ -117,7 +146,7 @@ def resolve_safe_job_dir(job_id: str | None) -> Path:
         return DOWNLOADS_DIR
 
     if not re.fullmatch(r"[a-f0-9-]{8,64}", job_id):
-        raise ValueError("Identificador de trabajo inválido.")
+        raise ValueError("Identificador de descarga inválido.")
 
     candidate = (DOWNLOADS_DIR / job_id).resolve()
     if candidate == DOWNLOADS_DIR or DOWNLOADS_DIR not in candidate.parents:
@@ -139,7 +168,7 @@ def classify_media_type(path: Path) -> Literal["video", "audio", "image", "other
 
 
 def detect_cookie_lock_warning(log_text: str, browser: BrowserType) -> str | None:
-    """Detecta bloqueos típicos de cookies DPAPI/SQLite en Chrome/Edge sobre Windows."""
+    """Detecta bloqueos típicos de cookies en navegadores sobre Windows."""
     if browser == BrowserType.NONE:
         return None
 
@@ -158,19 +187,79 @@ def detect_cookie_lock_warning(log_text: str, browser: BrowserType) -> str | Non
     if any(token in lowered for token in lock_indicators):
         if browser in {BrowserType.CHROME, BrowserType.EDGE, BrowserType.BRAVE, BrowserType.OPERA}:
             return (
-                f"El navegador '{browser.value}' mantiene bloqueada su base de datos de cookies "
-                "(habitual en Windows por cifrado DPAPI/App-Bound mientras está abierto). "
-                "Cierra todas las ventanas y procesos en segundo plano del navegador o utiliza Firefox."
+                f"{browser.value.title()} mantiene bloqueada la sesión mientras está abierto en Windows. "
+                "Cierra todas sus ventanas (incluido el ícono junto al reloj) o usa Firefox."
             )
         return (
-            f"No se pudieron leer las cookies de '{browser.value}'. "
-            "Verifica que el navegador tenga sesión iniciada y esté cerrado si es necesario."
+            f"No fue posible leer la sesión de {browser.value.title()}. "
+            "Comprueba que hayas iniciado sesión en esa plataforma."
         )
     return None
 
 
+def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.NONE) -> HumanErrorInfo:
+    """Traduce errores técnicos a explicaciones claras y soluciones para cualquier persona."""
+    lowered = log_text.lower()
+    cookie_warning = detect_cookie_lock_warning(log_text, browser)
+
+    if cookie_warning:
+        return HumanErrorInfo(
+            summary="No pudimos leer tu sesión del navegador",
+            explanation=cookie_warning,
+            suggestion="Cierra completamente el navegador elegido e inténtalo de nuevo, o cambia a Firefox.",
+        )
+
+    if any(k in lowered for k in ("sign in", "login required", "cookies", "private", "age-restricted", "confirm your age", "members-only", "protected tweets")):
+        return HumanErrorInfo(
+            summary="Este contenido requiere sesión iniciada",
+            explanation="La publicación es privada, restringida por edad o visible solo para usuarios registrados.",
+            suggestion="Selecciona el navegador donde tienes tu cuenta abierta en el apartado 'Sesión del navegador' y vuelve a intentarlo.",
+        )
+
+    if any(k in lowered for k in ("404", "not found", "has been deleted", "unavailable", "does not exist", "removed")):
+        return HumanErrorInfo(
+            summary="La publicación no existe o fue eliminada",
+            explanation="La plataforma indica que el enlace ya no está disponible públicamente o fue borrado por su autor.",
+            suggestion="Verifica que el enlace esté completo y que puedas abrirlo directamente en una pestaña.",
+        )
+
+    if any(k in lowered for k in ("429", "too many requests", "rate limit", "try again later")):
+        return HumanErrorInfo(
+            summary="Límite temporal de solicitudes alcanzado",
+            explanation="La plataforma detectó varias consultas seguidas y pausó temporalmente el acceso.",
+            suggestion="Espera unos minutos antes de reintentar o usa la sesión de tu navegador para evitar límites de invitado.",
+        )
+
+    if any(k in lowered for k in ("timed out", "timeout", "connection", "name resolution", "network", "ssl", "reset by peer")):
+        return HumanErrorInfo(
+            summary="Problema de conexión con la plataforma",
+            explanation="No se pudo completar la comunicación con el servidor de origen dentro del tiempo esperado.",
+            suggestion="Revisa tu conexión a internet o intenta nuevamente en unos segundos.",
+        )
+
+    if any(k in lowered for k in ("unsupported url", "no video formats", "no media found", "there is no video")):
+        return HumanErrorInfo(
+            summary="No encontramos archivos multimedia descargables",
+            explanation="La página no contiene un video, audio o galería compatible con extracción directa.",
+            suggestion="Asegúrate de copiar el enlace directo de la publicación (no de la página principal ni de una búsqueda).",
+        )
+
+    if "tiempo de espera agotado" in lowered:
+        return HumanErrorInfo(
+            summary="La operación tardó demasiado en responder",
+            explanation="El archivo es muy pesado o el servidor remoto está respondiendo con extrema lentitud.",
+            suggestion="Prueba seleccionar una resolución menor o inténtalo de nuevo más tarde.",
+        )
+
+    return HumanErrorInfo(
+        summary="No pudimos procesar este enlace",
+        explanation="La plataforma cambió temporalmente su formato o bloqueó la extracción automática.",
+        suggestion="Comprueba que el enlace sea público o añade la sesión de tu navegador si requiere inicio de sesión.",
+    )
+
+
 def _is_gallery_fallback_candidate(stderr_log: str) -> bool:
-    """Determina si el fallo de yt-dlp corresponde a una URL de imágenes o galería."""
+    """Determina si el fallo corresponde a una URL de imágenes o galería."""
     lowered = stderr_log.lower()
     fallback_markers = (
         "unsupported url",
@@ -186,27 +275,6 @@ def _is_gallery_fallback_candidate(stderr_log: str) -> bool:
         "gallery",
     )
     return any(marker in lowered for marker in fallback_markers)
-
-
-def _format_human_error(stderr_log: str, cookie_warning: str | None) -> str:
-    """Extrae un mensaje de error claro y legible para el usuario."""
-    if cookie_warning:
-        return cookie_warning
-
-    lines = [
-        line.strip()
-        for line in stderr_log.splitlines()
-        if line.strip() and ("ERROR:" in line or "error:" in line.lower())
-    ]
-    if lines:
-        last_err = lines[-1]
-        return re.sub(r"^ERROR:\s*", "", last_err, flags=re.IGNORECASE)[:380]
-
-    tail = [line.strip() for line in stderr_log.splitlines() if line.strip()]
-    if tail:
-        return tail[-1][:380]
-
-    return "No fue posible extraer contenido multimedia de la URL proporcionada."
 
 
 def _run_subprocess_streaming(
@@ -258,16 +326,44 @@ def _run_subprocess_streaming(
             process.stdout.close()
 
     if timed_out:
-        output_lines.append("ERROR: Tiempo de espera agotado al ejecutar el motor de descarga.")
+        output_lines.append("Tiempo de espera agotado al ejecutar el proceso.")
         return -1, "\n".join(output_lines)
 
     return return_code, "\n".join(output_lines)
 
 
+def _run_subprocess_capture(
+    cmd: list[str],
+    timeout_seconds: int = PREVIEW_TIMEOUT_SECONDS,
+) -> tuple[int, str, str]:
+    """Ejecuta un subproceso corto capturando stdout y stderr por separado."""
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            shell=False,
+            env=env,
+        )
+        return completed.returncode, completed.stdout, completed.stderr
+    except subprocess.TimeoutExpired:
+        return -1, "", "Tiempo de espera agotado al consultar la vista previa."
+
+
+def _build_proxy_url(raw_url: str | None) -> str | None:
+    if not raw_url or not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+        return None
+    return f"/api/preview-proxy?url={quote(raw_url, safe='')}"
+
+
 class DownloaderStrategy(ABC):
     """Interfaz base del patrón Strategy para motores de descarga."""
-
-    engine_name: EngineType
 
     @abstractmethod
     async def execute(
@@ -281,9 +377,7 @@ class DownloaderStrategy(ABC):
 
 
 class YtDlpStrategy(DownloaderStrategy):
-    """Estrategia principal basada en yt-dlp con soporte ffmpeg y cookies."""
-
-    engine_name = EngineType.YT_DLP
+    """Estrategia principal de video y audio."""
 
     def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
         ffmpeg_available = shutil.which("ffmpeg") is not None
@@ -308,17 +402,7 @@ class YtDlpStrategy(DownloaderStrategy):
 
         if request.mode == DownloadMode.AUDIO:
             if ffmpeg_available:
-                cmd.extend(
-                    [
-                        "-f",
-                        "ba/b",
-                        "-x",
-                        "--audio-format",
-                        "mp3",
-                        "--audio-quality",
-                        "0",
-                    ]
-                )
+                cmd.extend(["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"])
             else:
                 cmd.extend(["-f", "ba[ext=m4a]/ba/b"])
         else:
@@ -356,11 +440,11 @@ class YtDlpStrategy(DownloaderStrategy):
             match = _PROGRESS_REGEX.search(line)
             if match:
                 pct = min(98.0, max(5.0, float(match.group(1))))
-                on_progress(pct, f"Descargando con yt-dlp ({pct:.1f}%)...")
+                on_progress(pct, f"Descargando archivo ({pct:.0f}%)...")
             elif "[ExtractAudio]" in line or "[Merger]" in line:
-                on_progress(95.0, "Procesando y combinando pistas con ffmpeg...")
+                on_progress(95.0, "Optimizando formato final...")
 
-        on_progress(8.0, "Analizando enlace con yt-dlp...")
+        on_progress(8.0, "Preparando descarga...")
         return_code, combined_log = await run_in_threadpool(
             _run_subprocess_streaming, cmd, _handle_line
         )
@@ -369,7 +453,7 @@ class YtDlpStrategy(DownloaderStrategy):
         if return_code == 0:
             return StrategyOutcome(
                 success=True,
-                engine=self.engine_name,
+                used_gallery_engine=False,
                 stdout_log=combined_log,
                 cookie_warning=cookie_warning,
             )
@@ -377,18 +461,16 @@ class YtDlpStrategy(DownloaderStrategy):
         should_fallback = cookie_warning is None and _is_gallery_fallback_candidate(combined_log)
         return StrategyOutcome(
             success=False,
-            engine=self.engine_name,
+            used_gallery_engine=False,
             stderr_log=combined_log,
             cookie_warning=cookie_warning,
             should_fallback=should_fallback,
-            error_message=_format_human_error(combined_log, cookie_warning),
+            error_info=translate_error_for_human(combined_log, request.browser),
         )
 
 
 class GalleryDlStrategy(DownloaderStrategy):
-    """Estrategia de respaldo y galerías especializada en imágenes y carruseles."""
-
-    engine_name = EngineType.GALLERY_DL
+    """Estrategia especializada en galerías e imágenes."""
 
     def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
         cmd: list[str] = [
@@ -423,9 +505,9 @@ class GalleryDlStrategy(DownloaderStrategy):
             if line.strip() and not line.startswith("["):
                 discovered_count += 1
                 pct = min(92.0, 20.0 + discovered_count * 12.0)
-                on_progress(pct, f"Extrayendo elementos con gallery-dl ({discovered_count})...")
+                on_progress(pct, f"Guardando imágenes ({discovered_count})...")
 
-        on_progress(15.0, "Extrayendo galería o imágenes con gallery-dl...")
+        on_progress(15.0, "Extrayendo galería de imágenes...")
         return_code, combined_log = await run_in_threadpool(
             _run_subprocess_streaming, cmd, _handle_line
         )
@@ -434,23 +516,23 @@ class GalleryDlStrategy(DownloaderStrategy):
         if return_code == 0:
             return StrategyOutcome(
                 success=True,
-                engine=self.engine_name,
+                used_gallery_engine=True,
                 stdout_log=combined_log,
                 cookie_warning=cookie_warning,
             )
 
         return StrategyOutcome(
             success=False,
-            engine=self.engine_name,
+            used_gallery_engine=True,
             stderr_log=combined_log,
             cookie_warning=cookie_warning,
             should_fallback=False,
-            error_message=_format_human_error(combined_log, cookie_warning),
+            error_info=translate_error_for_human(combined_log, request.browser),
         )
 
 
 class MediaDownloaderService:
-    """Orquestador de descargas duales, progreso en vivo, historial y archivos."""
+    """Orquestador de vistas previas, descargas, colecciones y registro de actividad."""
 
     def __init__(self) -> None:
         self._yt_dlp = YtDlpStrategy()
@@ -458,11 +540,37 @@ class MediaDownloaderService:
         self._lock = threading.Lock()
         self._jobs: dict[str, DownloadJobResponse] = {}
         self._order: list[str] = []
+        self._collections: dict[str, CollectionItem] = {}
+        self._logs: list[ActivityLogEntry] = []
 
     def initialize(self) -> None:
-        """Prepara el directorio de descargas y carga el historial persistido."""
+        """Prepara el directorio raíz y carga historial, colecciones y logs."""
         ensure_downloads_dir()
+        self._load_collections()
         self._load_history()
+        self._load_logs()
+
+    def _load_collections(self) -> None:
+        if not COLLECTIONS_FILE.exists():
+            return
+        try:
+            raw_data = json.loads(COLLECTIONS_FILE.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, list):
+                return
+            with self._lock:
+                for item in raw_data:
+                    col = CollectionItem.model_validate(item)
+                    self._collections[col.collection_id] = col
+        except Exception:
+            pass
+
+    def _persist_collections(self) -> None:
+        ensure_downloads_dir()
+        with self._lock:
+            snapshot = [c.model_dump(mode="json") for c in self._collections.values()]
+        tmp_file = COLLECTIONS_FILE.with_suffix(".tmp")
+        tmp_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_file.replace(COLLECTIONS_FILE)
 
     def _load_history(self) -> None:
         if not HISTORY_FILE.exists():
@@ -476,12 +584,15 @@ class MediaDownloaderService:
                     job = DownloadJobResponse.model_validate(item)
                     if job.status in {DownloadStatus.QUEUED, DownloadStatus.RUNNING}:
                         job.status = DownloadStatus.FAILED
-                        job.status_message = "Interrumpido por reinicio del servidor."
-                        job.error_detail = "La descarga no finalizó antes de reiniciar el servicio."
+                        job.status_message = "Interrumpido al cerrar la aplicación"
+                        job.error_info = HumanErrorInfo(
+                            summary="La descarga no alcanzó a completarse",
+                            explanation="El servicio se detuvo antes de finalizar la transferencia.",
+                            suggestion="Vuelve a descargar este enlace cuando lo necesites.",
+                        )
                     self._jobs[job.job_id] = job
                     self._order.append(job.job_id)
         except Exception:
-            # Si el archivo de historial está dañado, continuamos con historial limpio
             pass
 
     def _persist_history(self) -> None:
@@ -493,34 +604,316 @@ class MediaDownloaderService:
                 if jid in self._jobs
             ]
         tmp_file = HISTORY_FILE.with_suffix(".tmp")
-        tmp_file.write_text(
-            json.dumps(snapshot, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        tmp_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp_file.replace(HISTORY_FILE)
+
+    def _load_logs(self) -> None:
+        if not ACTIVITY_LOG_FILE.exists():
+            return
+        try:
+            raw_data = json.loads(ACTIVITY_LOG_FILE.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, list):
+                return
+            with self._lock:
+                self._logs = [
+                    ActivityLogEntry.model_validate(item)
+                    for item in raw_data[:MAX_LOG_ENTRIES]
+                ]
+        except Exception:
+            pass
+
+    def _persist_logs(self) -> None:
+        ensure_downloads_dir()
+        with self._lock:
+            snapshot = [entry.model_dump(mode="json") for entry in self._logs[:MAX_LOG_ENTRIES]]
+        tmp_file = ACTIVITY_LOG_FILE.with_suffix(".tmp")
+        tmp_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_file.replace(ACTIVITY_LOG_FILE)
+
+    def record_log(
+        self,
+        *,
+        level: LogLevel,
+        action: str,
+        message: str,
+        url: str | None = None,
+        error_info: HumanErrorInfo | None = None,
+    ) -> ActivityLogEntry:
+        """Agrega un evento legible al registro general de actividad."""
+        entry = ActivityLogEntry(
+            log_id=uuid.uuid4().hex[:10],
+            timestamp=datetime.now(timezone.utc),
+            level=level,
+            action=action,
+            message=message,
+            url=url,
+            error_info=error_info,
+        )
+        with self._lock:
+            self._logs.insert(0, entry)
+            self._logs = self._logs[:MAX_LOG_ENTRIES]
+        self._persist_logs()
+        return entry
+
+    def list_logs(self) -> list[ActivityLogEntry]:
+        """Retorna el historial completo de registros."""
+        with self._lock:
+            return [entry.model_copy(deep=True) for entry in self._logs]
+
+    def clear_logs(self) -> None:
+        """Limpia el registro de actividad."""
+        with self._lock:
+            self._logs.clear()
+        self._persist_logs()
+
+    def list_collections(self) -> list[CollectionItem]:
+        """Devuelve todas las colecciones ordenadas alfabéticamente."""
+        with self._lock:
+            return sorted(
+                (c.model_copy(deep=True) for c in self._collections.values()),
+                key=lambda c: c.name.lower(),
+            )
+
+    def create_collection(self, name: str, description: str | None = None) -> CollectionItem:
+        """Crea una colección nueva para organizar descargas."""
+        col = CollectionItem(
+            collection_id=uuid.uuid4().hex[:10],
+            name=name.strip(),
+            description=description.strip() if description else None,
+            created_at=datetime.now(timezone.utc),
+        )
+        with self._lock:
+            self._collections[col.collection_id] = col
+        self._persist_collections()
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Colección creada",
+            message=f"Se creó la colección «{col.name}».",
+        )
+        return col.model_copy(deep=True)
+
+    def delete_collection(self, collection_id: str) -> bool:
+        """Elimina una colección conservando los archivos descargados."""
+        with self._lock:
+            col = self._collections.pop(collection_id, None)
+            if col is None:
+                return False
+            for job in self._jobs.values():
+                if job.collection_id == collection_id:
+                    job.collection_id = None
+        self._persist_collections()
+        self._persist_history()
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Colección eliminada",
+            message=f"Se eliminó la colección «{col.name}». Los archivos descargados se conservaron.",
+        )
+        return True
+
+    def assign_collection(self, job_id: str, collection_id: str | None) -> DownloadJobResponse | None:
+        """Asigna o retira una descarga de una colección."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if collection_id is not None and collection_id not in self._collections:
+                raise KeyError("La colección indicada no existe.")
+            job.collection_id = collection_id
+            col_name = self._collections[collection_id].name if collection_id else "Sin colección"
+            snapshot = job.model_copy(deep=True)
+        self._persist_history()
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Colección actualizada",
+            message=f"Elemento movido a «{col_name}».",
+            url=snapshot.url,
+        )
+        return snapshot
+
+    async def inspect_preview(self, request: PreviewRequest) -> PreviewResponse:
+        """Obtiene metadatos y miniaturas en tiempo real sin descargar archivos al disco."""
+        url_str = str(request.url)
+        platform = detect_platform_name(url_str)
+
+        yt_cmd: list[str] = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--dump-single-json",
+            "--no-playlist",
+            "--no-warnings",
+            "--skip-download",
+            "--no-exec",
+        ]
+        if request.browser != BrowserType.NONE:
+            yt_cmd.extend(["--cookies-from-browser", request.browser.value])
+        yt_cmd.extend(["--", url_str])
+
+        rc, stdout, stderr = await run_in_threadpool(_run_subprocess_capture, yt_cmd)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                title = str(info.get("title") or "Contenido multimedia")
+                uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
+                duration = info.get("duration")
+                thumb = _build_proxy_url(info.get("thumbnail"))
+                direct_video = None
+                if isinstance(info.get("url"), str) and info.get("ext") in {"mp4", "webm"}:
+                    direct_video = _build_proxy_url(info.get("url"))
+
+                items = [
+                    PreviewMediaItem(
+                        title=title,
+                        media_type="video" if info.get("vcodec") != "none" else "audio",
+                        thumbnail_url=thumb,
+                        preview_stream_url=direct_video,
+                        width=info.get("width"),
+                        height=info.get("height"),
+                    )
+                ]
+                suggested = (
+                    DownloadMode.AUDIO
+                    if info.get("vcodec") == "none" and info.get("acodec") != "none"
+                    else DownloadMode.VIDEO
+                )
+
+                self.record_log(
+                    level=LogLevel.INFO,
+                    action="Vista previa validada",
+                    message=f"Se validó «{title[:80]}» desde {platform}.",
+                    url=url_str,
+                )
+                return PreviewResponse(
+                    url=url_str,
+                    platform=platform,
+                    title=title,
+                    uploader=str(uploader) if uploader else None,
+                    duration_seconds=int(duration) if isinstance(duration, (int, float)) else None,
+                    suggested_mode=suggested,
+                    thumbnail_url=thumb,
+                    preview_video_url=direct_video,
+                    items_count=1,
+                    items=items,
+                )
+            except Exception:
+                pass
+
+        # Respaldo automático de vista previa para galerías e imágenes con gallery-dl
+        cookie_warning = detect_cookie_lock_warning(stderr, request.browser)
+        if cookie_warning is None:
+            gal_cmd: list[str] = [
+                sys.executable,
+                "-m",
+                "gallery_dl",
+                "--dump-json",
+                "--range",
+                "1-10",
+            ]
+            if request.browser != BrowserType.NONE:
+                gal_cmd.extend(["--cookies-from-browser", request.browser.value])
+            gal_cmd.extend(["--", url_str])
+
+            grc, gstdout, gstderr = await run_in_threadpool(_run_subprocess_capture, gal_cmd)
+            if grc == 0 and gstdout.strip():
+                try:
+                    raw_entries = json.loads(gstdout)
+                    media_items: list[PreviewMediaItem] = []
+                    title_candidate = f"Galería en {platform}"
+                    uploader_candidate: str | None = None
+
+                    if isinstance(raw_entries, list):
+                        for entry in raw_entries:
+                            if not isinstance(entry, list) or len(entry) < 2:
+                                continue
+                            if entry[0] == 2 and isinstance(entry[1], dict):
+                                meta = entry[1]
+                                uploader_candidate = str(
+                                    meta.get("author") or meta.get("username") or meta.get("uploader") or ""
+                                ) or uploader_candidate
+                                title_candidate = str(
+                                    meta.get("title") or meta.get("content") or title_candidate
+                                )[:120]
+                            elif entry[0] == 3 and isinstance(entry[1], str):
+                                media_url = entry[1]
+                                ext = Path(urlparse(media_url).path).suffix.lower()
+                                is_vid = ext in _VIDEO_EXTS
+                                proxied = _build_proxy_url(media_url)
+                                media_items.append(
+                                    PreviewMediaItem(
+                                        media_type="video" if is_vid else "image",
+                                        thumbnail_url=None if is_vid else proxied,
+                                        preview_stream_url=proxied if is_vid else None,
+                                    )
+                                )
+
+                    if media_items:
+                        first_thumb = next((m.thumbnail_url for m in media_items if m.thumbnail_url), None)
+                        self.record_log(
+                            level=LogLevel.INFO,
+                            action="Vista previa de galería",
+                            message=f"Se detectaron {len(media_items)} elementos multimedia en {platform}.",
+                            url=url_str,
+                        )
+                        return PreviewResponse(
+                            url=url_str,
+                            platform=platform,
+                            title=title_candidate,
+                            uploader=uploader_candidate,
+                            suggested_mode=DownloadMode.GALLERY,
+                            thumbnail_url=first_thumb,
+                            items_count=len(media_items),
+                            items=media_items,
+                        )
+                except Exception:
+                    pass
+            stderr = f"{stderr}\n{gstderr}"
+
+        err_info = translate_error_for_human(stderr, request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
 
     def create_job(self, request: DownloadRequest) -> DownloadJobResponse:
         """Registra un nuevo trabajo en cola y devuelve su estado inicial."""
         job_id = uuid.uuid4().hex[:12]
+        url_str = str(request.url)
+        platform = detect_platform_name(url_str)
+
+        with self._lock:
+            valid_collection = (
+                request.collection_id
+                if request.collection_id and request.collection_id in self._collections
+                else None
+            )
+
         cookie_advisory: str | None = None
         if sys.platform.startswith("win") and request.browser in {
             BrowserType.CHROME,
             BrowserType.EDGE,
         }:
             cookie_advisory = (
-                f"Nota Windows: si {request.browser.value.title()} está abierto, "
-                "puede bloquear su archivo de cookies. Ciérralo por completo si falla."
+                f"Si {request.browser.value.title()} está abierto en Windows puede bloquear su sesión. "
+                "Ciérralo por completo si aparece un error."
             )
 
         job = DownloadJobResponse(
             job_id=job_id,
-            url=str(request.url),
+            url=url_str,
+            title=request.title_hint or f"Descarga de {platform}",
+            platform=platform,
+            thumbnail_url=request.thumbnail_hint,
+            collection_id=valid_collection,
             mode=request.mode,
             browser=request.browser,
             quality=request.quality,
             status=DownloadStatus.QUEUED,
             progress_percent=0.0,
-            status_message="En cola para procesamiento...",
+            status_message="Preparando en cola...",
             created_at=datetime.now(timezone.utc),
             cookie_warning=cookie_advisory,
         )
@@ -533,6 +926,12 @@ class MediaDownloaderService:
                 self._jobs.pop(removed_id, None)
 
         self._persist_history()
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Descarga iniciada",
+            message=f"Solicitud encolada para {platform}.",
+            url=url_str,
+        )
         return job.model_copy(deep=True)
 
     def _update_job(
@@ -540,14 +939,13 @@ class MediaDownloaderService:
         job_id: str,
         *,
         status: DownloadStatus | None = None,
-        engine: EngineType | None = None,
-        fallback_used: bool | None = None,
         progress_percent: float | None = None,
         status_message: str | None = None,
         files: list[DownloadedFileInfo] | None = None,
-        error_detail: str | None = None,
+        error_info: HumanErrorInfo | None = None,
         cookie_warning: str | None = None,
         completed_at: datetime | None = None,
+        title: str | None = None,
     ) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -555,25 +953,23 @@ class MediaDownloaderService:
                 return
             if status is not None:
                 job.status = status
-            if engine is not None:
-                job.engine = engine
-            if fallback_used is not None:
-                job.fallback_used = fallback_used
             if progress_percent is not None:
                 job.progress_percent = round(min(100.0, max(0.0, progress_percent)), 1)
             if status_message is not None:
                 job.status_message = status_message
             if files is not None:
                 job.files = files
-            if error_detail is not None:
-                job.error_detail = error_detail
+            if error_info is not None:
+                job.error_info = error_info
             if cookie_warning is not None:
                 job.cookie_warning = cookie_warning
             if completed_at is not None:
                 job.completed_at = completed_at
+            if title is not None:
+                job.title = title
 
     def _collect_and_sanitize_files(self, job_id: str, job_dir: Path) -> list[DownloadedFileInfo]:
-        """Normaliza los nombres descargados dentro de job_dir y construye su metadata."""
+        """Normaliza los nombres descargados dentro de job_dir y construye rutas de streaming y descarga."""
         collected: list[DownloadedFileInfo] = []
         if not job_dir.exists():
             return collected
@@ -609,11 +1005,11 @@ class MediaDownloaderService:
                     relative_path=relative_path,
                     size_bytes=file_path.stat().st_size,
                     media_type=classify_media_type(file_path),
+                    stream_url=f"/api/media/{encoded_rel}",
                     download_url=f"/api/files/{encoded_rel}",
                 )
             )
 
-        # Limpiar subdirectorios vacíos residuales
         for subdir in sorted(job_dir.rglob("*"), reverse=True):
             if subdir.is_dir():
                 try:
@@ -624,7 +1020,7 @@ class MediaDownloaderService:
         return collected
 
     async def process_job(self, job_id: str, request: DownloadRequest) -> None:
-        """Orquesta la descarga con yt-dlp y respaldo automático a gallery-dl."""
+        """Orquesta la descarga con respaldo automático entre video y galería."""
         job_dir = ensure_downloads_dir() / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -635,30 +1031,24 @@ class MediaDownloaderService:
             job_id,
             status=DownloadStatus.RUNNING,
             progress_percent=3.0,
-            status_message="Iniciando motor de descarga...",
+            status_message="Conectando con la plataforma...",
         )
 
         url_str = str(request.url)
         outcome: StrategyOutcome
 
         if request.mode == DownloadMode.GALLERY:
-            self._update_job(job_id, engine=EngineType.GALLERY_DL)
             outcome = await self._gallery_dl.execute(url_str, job_dir, request, _progress_cb)
         else:
-            self._update_job(job_id, engine=EngineType.YT_DLP)
             outcome = await self._yt_dlp.execute(url_str, job_dir, request, _progress_cb)
-
-            # Verificar si se descargaron archivos válidos aunque yt-dlp saliera con 0
             preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
             if (not outcome.success and outcome.should_fallback) or (
                 outcome.success and not preliminary_files
             ):
                 self._update_job(
                     job_id,
-                    engine=EngineType.GALLERY_DL,
-                    fallback_used=True,
                     progress_percent=15.0,
-                    status_message="Sin video compatible en yt-dlp. Activando respaldo gallery-dl...",
+                    status_message="Cambiando a modo galería para extraer imágenes...",
                 )
                 outcome = await self._gallery_dl.execute(url_str, job_dir, request, _progress_cb)
 
@@ -666,46 +1056,56 @@ class MediaDownloaderService:
         now = datetime.now(timezone.utc)
 
         if outcome.success and files:
-            engine_label = outcome.engine.value
-            suffix_msg = " (respaldo automático)" if outcome.engine == EngineType.GALLERY_DL and request.mode != DownloadMode.GALLERY else ""
+            inferred_title = Path(files[0].filename).stem if not request.title_hint else None
             self._update_job(
                 job_id,
                 status=DownloadStatus.COMPLETED,
-                engine=outcome.engine,
                 progress_percent=100.0,
-                status_message=f"Completado con {engine_label}{suffix_msg} · {len(files)} archivo(s).",
+                status_message=f"Listo · {len(files)} archivo{'s' if len(files) != 1 else ''}",
                 files=files,
                 cookie_warning=outcome.cookie_warning,
                 completed_at=now,
+                title=inferred_title,
+            )
+            self.record_log(
+                level=LogLevel.SUCCESS,
+                action="Descarga completada",
+                message=f"Se guardaron {len(files)} archivo(s) correctamente.",
+                url=url_str,
             )
         else:
-            # Limpiar directorio vacío si no hubo archivos
             if not files:
                 shutil.rmtree(job_dir, ignore_errors=True)
-            err = outcome.error_message or (
-                "El enlace no generó archivos descargables. Prueba seleccionar cookies de navegador."
+            err_info = outcome.error_info or HumanErrorInfo(
+                summary="No se obtuvieron archivos del enlace",
+                explanation="La plataforma no devolvió contenido multimedia compatible.",
+                suggestion="Verifica el enlace con 'Vista previa' o selecciona la sesión de tu navegador.",
             )
             self._update_job(
                 job_id,
                 status=DownloadStatus.FAILED,
-                engine=outcome.engine,
                 progress_percent=0.0,
-                status_message="Descarga fallida",
-                error_detail=err,
+                status_message=err_info.summary,
+                error_info=err_info,
                 cookie_warning=outcome.cookie_warning,
                 completed_at=now,
+            )
+            self.record_log(
+                level=LogLevel.ERROR,
+                action="Error en descarga",
+                message=err_info.summary,
+                url=url_str,
+                error_info=err_info,
             )
 
         self._persist_history()
 
     def get_job(self, job_id: str) -> DownloadJobResponse | None:
-        """Obtiene el estado actual de un trabajo por ID."""
         with self._lock:
             job = self._jobs.get(job_id)
             return job.model_copy(deep=True) if job is not None else None
 
     def list_history(self) -> list[DownloadJobResponse]:
-        """Devuelve la lista ordenada del historial reciente."""
         with self._lock:
             return [
                 self._jobs[jid].model_copy(deep=True)
@@ -714,13 +1114,12 @@ class MediaDownloaderService:
             ]
 
     def delete_job(self, job_id: str) -> bool:
-        """Elimina un registro del historial y su carpeta asociada en disco."""
         with self._lock:
-            existed = self._jobs.pop(job_id, None) is not None
+            job = self._jobs.pop(job_id, None)
             if job_id in self._order:
                 self._order.remove(job_id)
 
-        if not existed:
+        if job is None:
             return False
 
         try:
@@ -731,12 +1130,16 @@ class MediaDownloaderService:
             pass
 
         self._persist_history()
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Registro eliminado",
+            message=f"Se eliminó «{job.title or job.url}» de la biblioteca.",
+            url=job.url,
+        )
         return True
 
     def open_local_folder(self, job_id: str | None = None) -> Path:
-        """Abre la carpeta de descargas en el explorador nativo del sistema operativo."""
         target = resolve_safe_job_dir(job_id)
-
         if sys.platform.startswith("win"):
             os.startfile(str(target))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
@@ -744,23 +1147,10 @@ class MediaDownloaderService:
         else:
             if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
                 raise RuntimeError(
-                    "Entorno sin servidor gráfico (headless). Usa la descarga directa al navegador."
+                    "No hay entorno de escritorio gráfico en este servidor. Usa la descarga directa al dispositivo."
                 )
             subprocess.Popen(["xdg-open", str(target)], shell=False)
-
         return target
-
-    @staticmethod
-    def get_environment_health() -> dict[str, object]:
-        """Verifica disponibilidad de ffmpeg, yt-dlp y gallery-dl."""
-        return {
-            "status": "ok",
-            "platform": sys.platform,
-            "ffmpeg_available": shutil.which("ffmpeg") is not None,
-            "yt_dlp_available": importlib.util.find_spec("yt_dlp") is not None,
-            "gallery_dl_available": importlib.util.find_spec("gallery_dl") is not None,
-            "downloads_dir": str(ensure_downloads_dir()),
-        }
 
 
 downloader_service = MediaDownloaderService()

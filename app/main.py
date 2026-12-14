@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
@@ -20,18 +19,15 @@ STATIC_DIR = BASE_DIR / "static"
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Inicializa directorios e historial persistido al arrancar el servidor."""
+    """Inicializa directorios, colecciones, historial y logs al arrancar."""
     downloader_service.initialize()
     yield
 
 
 app = FastAPI(
     title="MediaVault DL",
-    description=(
-        "Aplicación web local para descarga multimedia con motor dual "
-        "yt-dlp y gallery-dl sobre FastAPI."
-    ),
-    version="1.0.0",
+    description="Biblioteca y descargador multimedia con vista previa, colecciones y reproducción en vivo.",
+    version="1.1.0",
     lifespan=lifespan,
 )
 

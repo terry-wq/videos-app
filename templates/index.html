@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MediaVault DL — Descargador Multimedia Local</title>
+    <title>MediaVault DL — Biblioteca Multimedia</title>
     <meta
       name="description"
-      content="Aplicación web local para descargar videos, audio y galerías con yt-dlp y gallery-dl."
+      content="Previsualiza, organiza en colecciones, reproduce en tiempo real y descarga videos, audio e imágenes."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -30,48 +30,51 @@
     <link rel="stylesheet" href="/static/css/custom.css" />
   </head>
   <body class="min-h-screen text-slate-100 selection:bg-indigo-500/30 selection:text-indigo-100">
-    <!-- Barra superior de navegación (contrato de 3 zonas) -->
-    <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
-      <div class="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+    <!-- Barra superior compacta y responsiva -->
+    <header class="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md">
+      <div class="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <a
           href="/"
-          class="whitespace-nowrap shrink-0 text-lg font-bold tracking-tight text-white"
+          class="whitespace-nowrap shrink-0 text-base sm:text-lg font-bold tracking-tight text-white"
         >
-          MediaVault DL
+          MediaVault
         </a>
 
         <nav
-          aria-label="Navegación principal"
+          aria-label="Secciones principales"
           class="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400"
         >
-          <a
-            href="#descargador"
-            class="whitespace-nowrap shrink-0 transition-colors hover:text-white"
+          <button
+            type="button"
+            data-view="library"
+            class="nav-view-btn whitespace-nowrap shrink-0 transition-colors text-white"
           >
-            Descargador
-          </a>
-          <a
-            href="#historial"
-            class="whitespace-nowrap shrink-0 transition-colors hover:text-white"
+            Descargas
+          </button>
+          <button
+            type="button"
+            data-view="collections"
+            class="nav-view-btn whitespace-nowrap shrink-0 transition-colors hover:text-white"
           >
-            Historial
-          </a>
-          <a
-            href="#entorno"
-            class="whitespace-nowrap shrink-0 transition-colors hover:text-white"
+            Colecciones
+          </button>
+          <button
+            type="button"
+            data-view="logs"
+            class="nav-view-btn whitespace-nowrap shrink-0 transition-colors hover:text-white"
           >
-            Dependencias
-          </a>
+            Registro
+          </button>
         </nav>
 
         <div class="flex items-center shrink-0">
           <button
             id="btn-open-root-folder"
             type="button"
-            class="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            class="inline-flex min-h-[40px] items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900 px-3 sm:px-4 py-2 text-xs font-semibold text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
           >
             <svg
-              class="h-4 w-4 text-indigo-400"
+              class="h-4 w-4 text-indigo-400 shrink-0"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -82,369 +85,559 @@
             >
               <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
             </svg>
-            <span>Abrir carpeta</span>
+            <span class="hidden sm:inline">Abrir carpeta</span>
+            <span class="sm:hidden">Carpeta</span>
           </button>
         </div>
       </div>
     </header>
 
-    <main class="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 space-y-12">
-      <!-- Sección principal del descargador -->
-      <section id="descargador" class="space-y-6">
-        <div class="max-w-2xl space-y-2">
-          <h1
-            class="text-2xl font-bold tracking-tight text-white sm:text-4xl"
-            style="text-wrap: balance"
-          >
-            Extracción multimedia local con motor dual automático
-          </h1>
-          <p class="text-sm leading-relaxed text-slate-400 sm:text-base">
-            Descarga videos en MP4, pistas en MP3 o galerías completas desde X, Instagram,
-            YouTube, TikTok y Reddit usando yt-dlp con respaldo automático de gallery-dl.
-          </p>
-        </div>
+    <main class="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-9 space-y-8 overflow-x-hidden">
+      <!-- Navegación móvil adaptable (sin desbordamiento horizontal) -->
+      <div
+        role="tablist"
+        aria-label="Navegación móvil"
+        class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1 md:hidden"
+      >
+        <button
+          type="button"
+          data-view="library"
+          class="nav-view-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 text-xs font-semibold bg-indigo-600 text-white"
+        >
+          Descargas
+        </button>
+        <button
+          type="button"
+          data-view="collections"
+          class="nav-view-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-slate-400"
+        >
+          Colecciones
+        </button>
+        <button
+          type="button"
+          data-view="logs"
+          class="nav-view-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-slate-400"
+        >
+          Registro
+        </button>
+      </div>
 
-        <div class="glass-panel rounded-2xl p-5 sm:p-7 space-y-6">
-          <form id="download-form" class="space-y-6" novalidate>
-            <!-- Campo URL -->
-            <div class="space-y-2">
-              <div class="flex items-center justify-between gap-4">
-                <label
-                  for="url-input"
-                  class="text-sm font-medium text-slate-200"
-                >
-                  Enlace de la publicación o medio
-                </label>
-                <span
-                  id="platform-hint"
-                  class="text-xs font-medium text-slate-400 truncate max-w-[200px]"
-                >
-                  Soporta video, audio y galerías
-                </span>
+      <!-- VISTA 1: DESCARGADOR Y BIBLIOTECA -->
+      <div id="view-library" class="space-y-8">
+        <section class="space-y-5">
+          <div class="max-w-2xl space-y-1.5">
+            <h1
+              class="text-xl font-bold tracking-tight text-white sm:text-3xl"
+              style="text-wrap: balance"
+            >
+              Guarda y reproduce tu contenido multimedia
+            </h1>
+            <p class="text-sm leading-relaxed text-slate-400">
+              Pega un enlace para ver su vista previa antes de guardar, organízalo en colecciones y
+              reprodúcelo directamente desde tu navegador.
+            </p>
+          </div>
+
+          <div class="glass-panel rounded-2xl p-4 sm:p-6 space-y-5">
+            <form id="download-form" class="space-y-5" novalidate>
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label for="url-input" class="text-sm font-medium text-slate-200">
+                    Enlace de la publicación
+                  </label>
+                  <span
+                    id="platform-hint"
+                    class="text-xs font-medium text-slate-400 truncate max-w-[220px]"
+                  >
+                    Videos, audios e imágenes
+                  </span>
+                </div>
+
+                <div class="flex flex-col gap-2.5 lg:flex-row">
+                  <div class="relative min-w-0 flex-1">
+                    <div
+                      class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-500"
+                    >
+                      <svg
+                        class="h-4 w-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                    </div>
+                    <input
+                      id="url-input"
+                      name="url"
+                      type="url"
+                      required
+                      autocomplete="off"
+                      placeholder="https://x.com/... o https://youtube.com/watch?v=..."
+                      class="min-h-[46px] w-full rounded-xl border border-slate-700/80 bg-slate-950/70 pl-10 pr-24 text-sm text-white placeholder-slate-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                    />
+                    <div class="absolute inset-y-0 right-1.5 flex items-center gap-1">
+                      <button
+                        id="btn-clear-url"
+                        type="button"
+                        class="hidden min-h-[34px] rounded-lg px-2 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                      >
+                        Limpiar
+                      </button>
+                      <button
+                        id="btn-paste-url"
+                        type="button"
+                        class="min-h-[34px] rounded-lg border border-slate-700/70 bg-slate-800/80 px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700"
+                      >
+                        Pegar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2.5 sm:flex sm:shrink-0">
+                    <button
+                      id="btn-preview"
+                      type="button"
+                      class="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-100 transition-colors hover:border-slate-600 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <svg
+                        class="h-4 w-4 text-sky-400 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                      <span id="preview-btn-label">Vista previa</span>
+                    </button>
+
+                    <button
+                      id="btn-submit"
+                      type="submit"
+                      class="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <svg
+                        class="h-4 w-4 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" x2="12" y1="15" y2="3" />
+                      </svg>
+                      <span id="submit-label">Descargar</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              <div class="flex flex-col gap-2.5 sm:flex-row">
-                <div class="relative flex-1">
+              <!-- Tarjeta de vista previa previa a la descarga -->
+              <div
+                id="preview-card"
+                class="hidden rounded-2xl border border-indigo-500/30 bg-slate-950/75 p-4 space-y-4"
+                aria-live="polite"
+              >
+                <div class="flex flex-col gap-4 md:flex-row">
                   <div
-                    class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-slate-500"
+                    id="preview-media-box"
+                    class="relative aspect-video w-full md:w-64 shrink-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900 flex items-center justify-center"
                   >
-                    <svg
-                      class="h-4 w-4"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                    </svg>
+                    <img
+                      id="preview-thumb-img"
+                      alt="Miniatura del contenido"
+                      class="hidden h-full w-full object-cover"
+                    />
+                    <video
+                      id="preview-video-el"
+                      controls
+                      playsinline
+                      preload="metadata"
+                      class="hidden h-full w-full object-contain bg-black"
+                    ></video>
+                    <span id="preview-fallback-label" class="text-xs text-slate-400 px-3 text-center">
+                      Sin miniatura disponible
+                    </span>
                   </div>
-                  <input
-                    id="url-input"
-                    name="url"
-                    type="url"
-                    required
-                    autocomplete="off"
-                    placeholder="https://x.com/usuario/status/... o https://youtube.com/watch?v=..."
-                    class="min-h-[46px] w-full rounded-xl border border-slate-700/80 bg-slate-950/70 pl-10 pr-20 text-sm text-white placeholder-slate-500 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                  />
-                  <div class="absolute inset-y-0 right-1.5 flex items-center gap-1">
+
+                  <div class="min-w-0 flex-1 flex flex-col justify-between gap-3">
+                    <div class="space-y-1.5">
+                      <div class="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span id="preview-platform" class="font-semibold text-indigo-300"></span>
+                        <span aria-hidden="true">·</span>
+                        <span id="preview-author" class="truncate max-w-[180px]"></span>
+                        <span id="preview-duration-sep" aria-hidden="true" class="hidden">·</span>
+                        <span id="preview-duration" class="hidden font-mono-tabular"></span>
+                      </div>
+                      <h2 id="preview-title" class="text-base font-semibold text-white line-clamp-2"></h2>
+                      <p id="preview-items-summary" class="text-xs text-slate-400"></p>
+                    </div>
+
+                    <div id="preview-gallery-strip" class="hidden flex gap-2 overflow-x-auto pb-1"></div>
+
+                    <div class="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        id="btn-confirm-preview-download"
+                        type="button"
+                        class="inline-flex min-h-[40px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
+                      >
+                        Confirmar y descargar
+                      </button>
+                      <button
+                        id="btn-dismiss-preview"
+                        type="button"
+                        class="inline-flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                      >
+                        Cerrar vista previa
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Opciones de descarga -->
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div class="space-y-1.5 sm:col-span-2 lg:col-span-1">
+                  <span class="block text-xs font-medium text-slate-300">Tipo de archivo</span>
+                  <div
+                    role="radiogroup"
+                    aria-label="Tipo de archivo"
+                    class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1"
+                  >
                     <button
-                      id="btn-clear-url"
                       type="button"
-                      title="Limpiar campo"
-                      class="hidden rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
+                      data-mode="video"
+                      class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors bg-indigo-600 text-white"
                     >
-                      Limpiar
+                      Video
                     </button>
                     <button
-                      id="btn-paste-url"
                       type="button"
-                      class="rounded-lg border border-slate-700/70 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      data-mode="audio"
+                      class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors text-slate-400 hover:text-white"
                     >
-                      Pegar
+                      Audio
+                    </button>
+                    <button
+                      type="button"
+                      data-mode="gallery"
+                      class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors text-slate-400 hover:text-white"
+                    >
+                      Imágenes
                     </button>
                   </div>
                 </div>
 
-                <button
-                  id="btn-submit"
-                  type="submit"
-                  class="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap shrink-0 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950"
-                >
-                  <svg
-                    id="submit-icon"
-                    class="h-4 w-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
+                <div class="space-y-1.5">
+                  <label for="quality-select" class="block text-xs font-medium text-slate-300">
+                    Calidad de video
+                  </label>
+                  <select
+                    id="quality-select"
+                    name="quality"
+                    class="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" x2="12" y1="15" y2="3" />
-                  </svg>
-                  <span id="submit-label">Descargar</span>
+                    <option value="best">Máxima disponible</option>
+                    <option value="1080">Full HD (1080p)</option>
+                    <option value="720">HD (720p)</option>
+                    <option value="480">Estándar (480p)</option>
+                  </select>
+                </div>
+
+                <div class="space-y-1.5">
+                  <label for="collection-select" class="block text-xs font-medium text-slate-300">
+                    Guardar en colección
+                  </label>
+                  <select
+                    id="collection-select"
+                    name="collection_id"
+                    class="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="">Sin colección</option>
+                  </select>
+                </div>
+
+                <div class="space-y-1.5">
+                  <label for="browser-select" class="block text-xs font-medium text-slate-300">
+                    Sesión del navegador
+                  </label>
+                  <select
+                    id="browser-select"
+                    name="browser"
+                    class="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="none">Público (sin sesión)</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="chrome">Google Chrome</option>
+                    <option value="edge">Microsoft Edge</option>
+                    <option value="brave">Brave</option>
+                    <option value="opera">Opera</option>
+                  </select>
+                </div>
+              </div>
+
+              <div
+                id="cookie-advisory"
+                class="hidden rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-200"
+                role="note"
+              >
+                <p>
+                  <strong class="font-semibold text-amber-100">Consejo de sesión en Windows:</strong>
+                  Si Chrome, Edge o Brave están abiertos, bloquean el acceso a tu sesión iniciada.
+                  Ciérralos por completo antes de descargar contenido privado o usa Firefox.
+                </p>
+              </div>
+            </form>
+
+            <!-- Barra de progreso activa -->
+            <div
+              id="active-job-panel"
+              class="hidden border-t border-slate-800/80 pt-4 space-y-3"
+              aria-live="polite"
+            >
+              <div class="flex items-center justify-between gap-2 text-sm">
+                <span id="active-status-label" class="font-semibold text-white truncate min-w-0">
+                  Preparando descarga...
+                </span>
+                <span
+                  id="active-percent-label"
+                  class="text-xs font-mono-tabular font-semibold text-indigo-300 shrink-0"
+                >
+                  0.0%
+                </span>
+              </div>
+
+              <div class="progress-track h-2 w-full rounded-full bg-slate-800">
+                <div
+                  id="active-progress-bar"
+                  class="progress-shimmer h-full rounded-full bg-indigo-500 transition-[width] duration-300 ease-out"
+                  style="width: 0%"
+                ></div>
+              </div>
+
+              <div
+                id="active-error-box"
+                class="hidden rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs space-y-1"
+              >
+                <p id="active-error-summary" class="font-semibold text-rose-100"></p>
+                <p id="active-error-explanation" class="text-rose-200"></p>
+                <p id="active-error-suggestion" class="text-amber-200 pt-0.5"></p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Biblioteca / Descargas guardadas -->
+        <section class="space-y-4">
+          <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h2 class="text-lg sm:text-xl font-bold tracking-tight text-white">
+                Tu biblioteca multimedia
+              </h2>
+              <p class="mt-0.5 text-xs text-slate-400">
+                Visualiza miniaturas y reproduce videos en directo desde el navegador o guárdalos en tu dispositivo.
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <input
+                id="history-search"
+                type="search"
+                placeholder="Buscar título o archivo..."
+                aria-label="Buscar en tu biblioteca"
+                class="min-h-[42px] w-full sm:w-48 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+              />
+              <select
+                id="history-collection-filter"
+                aria-label="Filtrar por colección"
+                class="min-h-[42px] w-full sm:w-44 rounded-xl border border-slate-800 bg-slate-900/70 px-3 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="all">Todas las colecciones</option>
+                <option value="none">Sin colección</option>
+              </select>
+              <div
+                class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1"
+                role="group"
+                aria-label="Filtrar por estado"
+              >
+                <button
+                  type="button"
+                  data-filter="all"
+                  class="filter-btn min-h-[34px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium bg-slate-800 text-white"
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  data-filter="completed"
+                  class="filter-btn min-h-[34px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-slate-400 hover:text-white"
+                >
+                  Listos
+                </button>
+                <button
+                  type="button"
+                  data-filter="failed"
+                  class="filter-btn min-h-[34px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-slate-400 hover:text-white"
+                >
+                  Con error
                 </button>
               </div>
             </div>
-
-            <!-- Controles de formato, calidad y cookies -->
-            <div class="grid grid-cols-1 gap-5 md:grid-cols-3">
-              <!-- Selector de modo -->
-              <div class="space-y-2">
-                <span class="block text-xs font-medium text-slate-300">
-                  Formato de salida
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="Formato de salida"
-                  class="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950/70 p-1"
-                >
-                  <button
-                    type="button"
-                    data-mode="video"
-                    class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors bg-indigo-600 text-white"
-                  >
-                    Video MP4
-                  </button>
-                  <button
-                    type="button"
-                    data-mode="audio"
-                    class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors text-slate-400 hover:text-white"
-                  >
-                    Solo Audio
-                  </button>
-                  <button
-                    type="button"
-                    data-mode="gallery"
-                    class="mode-btn min-h-[40px] whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors text-slate-400 hover:text-white"
-                  >
-                    Galería
-                  </button>
-                </div>
-              </div>
-
-              <!-- Calidad máxima -->
-              <div class="space-y-2">
-                <label
-                  for="quality-select"
-                  class="block text-xs font-medium text-slate-300"
-                >
-                  Resolución máxima (Video)
-                </label>
-                <select
-                  id="quality-select"
-                  name="quality"
-                  class="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 text-sm text-slate-100 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <option value="best">Máxima disponible (MP4)</option>
-                  <option value="1080">Full HD (1080p)</option>
-                  <option value="720">HD (720p)</option>
-                  <option value="480">SD (480p)</option>
-                </select>
-              </div>
-
-              <!-- Cookies del navegador -->
-              <div class="space-y-2">
-                <label
-                  for="browser-select"
-                  class="block text-xs font-medium text-slate-300"
-                >
-                  Cookies de navegador (contenido privado)
-                </label>
-                <select
-                  id="browser-select"
-                  name="browser"
-                  class="min-h-[44px] w-full rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 text-sm text-slate-100 transition-colors focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-                >
-                  <option value="none">Ninguno (contenido público)</option>
-                  <option value="firefox">Firefox (recomendado en Windows)</option>
-                  <option value="chrome">Google Chrome</option>
-                  <option value="edge">Microsoft Edge</option>
-                  <option value="brave">Brave</option>
-                  <option value="opera">Opera</option>
-                </select>
-              </div>
-            </div>
-
-            <!-- Advertencia contextual para Chrome/Edge en Windows -->
-            <div
-              id="cookie-advisory"
-              class="hidden rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs leading-relaxed text-amber-200"
-              role="note"
-            >
-              <div class="flex items-start gap-2.5">
-                <svg
-                  class="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-                  <path d="M12 9v4" />
-                  <path d="M12 17h.01" />
-                </svg>
-                <p>
-                  <strong class="font-semibold text-amber-100">Aviso sobre cookies en Windows:</strong>
-                  Chrome, Edge y navegadores basados en Chromium bloquean la base de datos de cookies
-                  mientras están abiertos (cifrado DPAPI/App-Bound). Si obtienes un error de permisos,
-                  cierra el navegador por completo (incluida la bandeja del sistema) o usa
-                  <strong class="font-semibold text-amber-100">Firefox</strong>.
-                </p>
-              </div>
-            </div>
-          </form>
-
-          <!-- Panel de tarea activa -->
-          <div
-            id="active-job-panel"
-            class="hidden border-t border-slate-800/80 pt-5 space-y-3"
-            aria-live="polite"
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <div class="flex items-center gap-2 min-w-0">
-                <span id="active-status-label" class="font-semibold text-white truncate">
-                  Preparando descarga...
-                </span>
-                <span aria-hidden="true" class="text-slate-600">·</span>
-                <span id="active-engine-label" class="text-xs font-mono-tabular text-slate-400">
-                  yt-dlp
-                </span>
-              </div>
-              <span
-                id="active-percent-label"
-                class="text-xs font-mono-tabular font-semibold text-indigo-300"
-              >
-                0.0%
-              </span>
-            </div>
-
-            <div class="progress-track h-2 w-full rounded-full bg-slate-800">
-              <div
-                id="active-progress-bar"
-                class="progress-shimmer h-full rounded-full bg-indigo-500 transition-[width] duration-300 ease-out"
-                style="width: 0%"
-              ></div>
-            </div>
-
-            <p id="active-error-box" class="hidden rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200"></p>
           </div>
-        </div>
-      </section>
 
-      <!-- Sección de Historial Reciente -->
-      <section id="historial" class="space-y-5">
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div id="history-container" class="space-y-3"></div>
+        </section>
+      </div>
+
+      <!-- VISTA 2: COLECCIONES -->
+      <div id="view-collections" class="hidden space-y-6">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h2 class="text-xl font-bold tracking-tight text-white">
-              Historial de descargas
-            </h2>
-            <p id="downloads-path-label" class="mt-1 text-xs font-mono-tabular text-slate-400 truncate max-w-xl">
-              Carpeta local: ./downloads
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+              Colecciones
+            </h1>
+            <p class="mt-1 text-sm text-slate-400">
+              Agrupa tus videos, audios e imágenes por temática o proyecto.
             </p>
           </div>
+        </div>
 
-          <div class="flex flex-wrap items-center gap-2.5">
+        <form id="collection-form" class="glass-panel rounded-2xl p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div class="flex-1 space-y-1.5">
+            <label for="collection-name-input" class="block text-xs font-medium text-slate-300">
+              Nombre de la colección
+            </label>
             <input
-              id="history-search"
-              type="search"
-              placeholder="Buscar por URL o archivo..."
-              aria-label="Filtrar historial de descargas"
-              class="min-h-[40px] w-full sm:w-56 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              id="collection-name-input"
+              type="text"
+              required
+              maxlength="60"
+              placeholder="Ej. Música favorita, Tutoriales, Referencias..."
+              class="min-h-[44px] w-full rounded-xl border border-slate-700/80 bg-slate-950/70 px-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
-            <div
-              class="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1"
-              role="group"
-              aria-label="Filtrar por estado"
-            >
-              <button
-                type="button"
-                data-filter="all"
-                class="filter-btn min-h-[32px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium bg-slate-800 text-white"
-              >
-                Todos
-              </button>
-              <button
-                type="button"
-                data-filter="completed"
-                class="filter-btn min-h-[32px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-slate-400 hover:text-white"
-              >
-                Completados
-              </button>
-              <button
-                type="button"
-                data-filter="failed"
-                class="filter-btn min-h-[32px] whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-slate-400 hover:text-white"
-              >
-                Fallidos
-              </button>
-            </div>
           </div>
-        </div>
+          <div class="flex-1 space-y-1.5">
+            <label for="collection-desc-input" class="block text-xs font-medium text-slate-300">
+              Descripción breve (opcional)
+            </label>
+            <input
+              id="collection-desc-input"
+              type="text"
+              maxlength="180"
+              placeholder="Notas sobre qué guardas aquí"
+              class="min-h-[44px] w-full rounded-xl border border-slate-700/80 bg-slate-950/70 px-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            class="min-h-[44px] whitespace-nowrap shrink-0 rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-indigo-500"
+          >
+            Crear colección
+          </button>
+        </form>
 
-        <div id="history-container" class="space-y-3">
-          <!-- Renderizado dinámico mediante JavaScript -->
-        </div>
-      </section>
+        <div id="collections-grid" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
+      </div>
 
-      <!-- Sección de Diagnóstico del Entorno -->
-      <section id="entorno" class="border-t border-slate-800/80 pt-8 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-4">
+      <!-- VISTA 3: REGISTRO DE ACTIVIDAD -->
+      <div id="view-logs" class="hidden space-y-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 class="text-base font-semibold text-white">
-              Estado de dependencias locales
-            </h2>
-            <p class="text-xs text-slate-400">
-              Verificación en tiempo real de binarios requeridos en el equipo anfitrión.
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">
+              Registro de actividad
+            </h1>
+            <p class="mt-1 text-sm text-slate-400">
+              Historial completo de vistas previas, descargas, colecciones y detalles claros de errores.
             </p>
           </div>
           <button
-            id="btn-refresh-health"
+            id="btn-clear-logs"
             type="button"
-            class="min-h-[38px] whitespace-nowrap rounded-lg border border-slate-800 bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+            class="min-h-[40px] self-start sm:self-auto whitespace-nowrap rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-medium text-slate-300 transition-colors hover:border-rose-500/40 hover:text-rose-200"
           >
-            Verificar entorno
+            Limpiar registro
           </button>
         </div>
 
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div class="glass-subtle rounded-xl p-4 flex items-center justify-between">
-            <div>
-              <p class="text-xs font-medium text-slate-400">Motor principal</p>
-              <p class="mt-0.5 text-sm font-semibold text-white">yt-dlp</p>
-            </div>
-            <span id="health-ytdlp" class="text-xs font-mono-tabular text-slate-400">Comprobando...</span>
-          </div>
-          <div class="glass-subtle rounded-xl p-4 flex items-center justify-between">
-            <div>
-              <p class="text-xs font-medium text-slate-400">Respaldo galerías</p>
-              <p class="mt-0.5 text-sm font-semibold text-white">gallery-dl</p>
-            </div>
-            <span id="health-gallerydl" class="text-xs font-mono-tabular text-slate-400">Comprobando...</span>
-          </div>
-          <div class="glass-subtle rounded-xl p-4 flex items-center justify-between">
-            <div>
-              <p class="text-xs font-medium text-slate-400">Conversión y mezcla</p>
-              <p class="mt-0.5 text-sm font-semibold text-white">ffmpeg</p>
-            </div>
-            <span id="health-ffmpeg" class="text-xs font-mono-tabular text-slate-400">Comprobando...</span>
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <input
+            id="logs-search"
+            type="search"
+            placeholder="Filtrar eventos o mensajes..."
+            class="min-h-[42px] w-full sm:w-64 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+          />
+          <div class="grid grid-cols-4 gap-1 rounded-xl border border-slate-800 bg-slate-900/70 p-1">
+            <button type="button" data-log-level="all" class="log-filter-btn min-h-[34px] rounded-lg px-2.5 text-xs font-medium bg-slate-800 text-white">
+              Todos
+            </button>
+            <button type="button" data-log-level="success" class="log-filter-btn min-h-[34px] rounded-lg px-2.5 text-xs font-medium text-slate-400">
+              Éxitos
+            </button>
+            <button type="button" data-log-level="warning" class="log-filter-btn min-h-[34px] rounded-lg px-2.5 text-xs font-medium text-slate-400">
+              Avisos
+            </button>
+            <button type="button" data-log-level="error" class="log-filter-btn min-h-[34px] rounded-lg px-2.5 text-xs font-medium text-slate-400">
+              Errores
+            </button>
           </div>
         </div>
-      </section>
+
+        <div id="logs-container" class="space-y-2.5"></div>
+      </div>
     </main>
 
-    <!-- Contenedor de notificaciones Toast -->
+    <!-- Visor / Reproductor multimedia en tiempo real -->
+    <div
+      id="media-modal"
+      class="hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-3 sm:p-6 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      <div class="glass-panel w-full max-w-4xl rounded-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+        <div class="flex items-center justify-between gap-3 border-b border-slate-800/80 px-4 py-3">
+          <div class="min-w-0">
+            <p id="modal-title" class="truncate text-sm font-semibold text-white"></p>
+            <p id="modal-subtitle" class="text-xs text-slate-400 font-mono-tabular"></p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <a
+              id="modal-download-btn"
+              href="#"
+              download
+              class="inline-flex min-h-[40px] items-center justify-center whitespace-nowrap rounded-xl bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              Descargar
+            </a>
+            <button
+              id="modal-close-btn"
+              type="button"
+              aria-label="Cerrar reproductor"
+              class="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        <div id="modal-body" class="flex-1 overflow-auto bg-black/70 p-3 sm:p-5 flex items-center justify-center"></div>
+      </div>
+    </div>
+
     <div
       id="toast-container"
       aria-live="polite"

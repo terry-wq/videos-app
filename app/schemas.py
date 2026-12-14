@@ -39,13 +39,6 @@ class DownloadStatus(str, Enum):
     FAILED = "failed"
 
 
-class EngineType(str, Enum):
-    """Motores de extracción disponibles."""
-
-    YT_DLP = "yt-dlp"
-    GALLERY_DL = "gallery-dl"
-
-
 class QualityOption(str, Enum):
     """Calidades máximas disponibles para descarga de video."""
 
@@ -55,58 +48,115 @@ class QualityOption(str, Enum):
     P480 = "480"
 
 
+class LogLevel(str, Enum):
+    """Severidad de los registros del historial de actividad."""
+
+    INFO = "info"
+    SUCCESS = "success"
+    WARNING = "warning"
+    ERROR = "error"
+
+
+def validate_public_http_url(value: HttpUrl) -> HttpUrl:
+    """Valida que la URL no apunte a direcciones internas o privadas (prevención SSRF)."""
+    parsed = urlparse(str(value))
+    hostname = (parsed.hostname or "").strip().lower()
+
+    if not hostname:
+        raise ValueError("El enlace debe contener un dominio o dirección válida.")
+
+    if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
+        raise ValueError("No se admiten enlaces que apunten a direcciones locales del sistema.")
+
+    try:
+        ip_obj = ipaddress.ip_address(hostname)
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise ValueError("No se admiten direcciones de red privada o reservada.")
+    except ValueError as exc:
+        if "No se admiten" in str(exc):
+            raise
+
+    return value
+
+
+class PreviewRequest(BaseModel):
+    """Solicitud para inspeccionar y previsualizar un enlace antes de descargarlo."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    url: HttpUrl
+    browser: BrowserType = BrowserType.NONE
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: HttpUrl) -> HttpUrl:
+        return validate_public_http_url(value)
+
+
+class PreviewMediaItem(BaseModel):
+    """Elemento individual detectado en la vista previa previa a la descarga."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = None
+    media_type: Literal["video", "audio", "image"]
+    thumbnail_url: str | None = None
+    preview_stream_url: str | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+class HumanErrorInfo(BaseModel):
+    """Explicación legible de un error con causa y solución recomendada."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str
+    explanation: str
+    suggestion: str
+
+
+class PreviewResponse(BaseModel):
+    """Respuesta de vista previa multimedia para validación del usuario."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    platform: str
+    title: str
+    uploader: str | None = None
+    duration_seconds: int | None = None
+    suggested_mode: DownloadMode
+    thumbnail_url: str | None = None
+    preview_video_url: str | None = None
+    items_count: int = Field(default=1, ge=1)
+    items: list[PreviewMediaItem] = Field(default_factory=list)
+
+
 class DownloadRequest(BaseModel):
     """Payload de solicitud para iniciar una descarga multimedia."""
 
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    url: HttpUrl = Field(
-        ...,
-        description="URL pública HTTP/HTTPS de la publicación o medio a descargar.",
-    )
-    mode: DownloadMode = Field(
-        default=DownloadMode.VIDEO,
-        description="Modo de descarga: video (MP4), audio (MP3) o gallery (imágenes/carrusel).",
-    )
-    browser: BrowserType = Field(
-        default=BrowserType.NONE,
-        description="Navegador local desde el cual extraer cookies de sesión.",
-    )
-    quality: QualityOption = Field(
-        default=QualityOption.BEST,
-        description="Resolución máxima deseada para descargas de video.",
-    )
+    url: HttpUrl
+    mode: DownloadMode = DownloadMode.VIDEO
+    browser: BrowserType = BrowserType.NONE
+    quality: QualityOption = QualityOption.BEST
+    collection_id: str | None = Field(default=None, max_length=64)
+    title_hint: str | None = Field(default=None, max_length=200)
+    thumbnail_hint: str | None = Field(default=None, max_length=1000)
 
     @field_validator("url")
     @classmethod
-    def validate_public_url(cls, value: HttpUrl) -> HttpUrl:
-        """Valida que la URL no apunte a direcciones internas o de loopback (prevención SSRF)."""
-        parsed = urlparse(str(value))
-        hostname = (parsed.hostname or "").strip().lower()
-
-        if not hostname:
-            raise ValueError("La URL debe contener un nombre de host válido.")
-
-        if hostname in {"localhost", "localhost.localdomain"} or hostname.endswith(".local"):
-            raise ValueError("No se permiten URLs que apunten a hosts locales.")
-
-        try:
-            ip_obj = ipaddress.ip_address(hostname)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
-                raise ValueError("No se permiten direcciones IP privadas o reservadas.")
-        except ValueError as exc:
-            # Si no es una IP literal sino un dominio, verificamos que no sea el error que acabamos de lanzar
-            if "No se permiten" in str(exc):
-                raise
-
-        return value
+    def _check_url(cls, value: HttpUrl) -> HttpUrl:
+        return validate_public_http_url(value)
 
 
 class DownloadedFileInfo(BaseModel):
@@ -118,6 +168,7 @@ class DownloadedFileInfo(BaseModel):
     relative_path: str
     size_bytes: int = Field(ge=0)
     media_type: Literal["video", "audio", "image", "other"]
+    stream_url: str
     download_url: str
 
 
@@ -128,28 +179,81 @@ class DownloadJobResponse(BaseModel):
 
     job_id: str
     url: str
+    title: str | None = None
+    platform: str | None = None
+    thumbnail_url: str | None = None
+    collection_id: str | None = None
     mode: DownloadMode
     browser: BrowserType
     quality: QualityOption
     status: DownloadStatus
-    engine: EngineType | None = None
-    fallback_used: bool = False
     progress_percent: float = Field(default=0.0, ge=0.0, le=100.0)
     status_message: str
     created_at: datetime
     completed_at: datetime | None = None
     files: list[DownloadedFileInfo] = Field(default_factory=list)
-    error_detail: str | None = None
+    error_info: HumanErrorInfo | None = None
     cookie_warning: str | None = None
 
 
+class CollectionItem(BaseModel):
+    """Colección definida por el usuario para organizar sus descargas."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    collection_id: str
+    name: str = Field(min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=180)
+    created_at: datetime
+
+
+class CollectionCreateRequest(BaseModel):
+    """Solicitud para crear una nueva colección."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=180)
+
+
+class AssignCollectionRequest(BaseModel):
+    """Solicitud para asignar o quitar una descarga de una colección."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    collection_id: str | None = Field(default=None, max_length=64)
+
+
+class ActivityLogEntry(BaseModel):
+    """Registro cronológico legible de eventos del sistema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    log_id: str
+    timestamp: datetime
+    level: LogLevel
+    action: str
+    message: str
+    url: str | None = None
+    error_info: HumanErrorInfo | None = None
+
+
 class HistoryResponse(BaseModel):
-    """Lista del historial reciente de descargas."""
+    """Lista del historial de descargas y colecciones disponibles."""
 
     model_config = ConfigDict(extra="forbid")
 
     items: list[DownloadJobResponse]
+    collections: list[CollectionItem]
     downloads_dir: str
+
+
+class ActivityLogResponse(BaseModel):
+    """Lista completa del registro de actividad."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[ActivityLogEntry]
 
 
 class OpenFolderRequest(BaseModel):
@@ -160,7 +264,6 @@ class OpenFolderRequest(BaseModel):
     job_id: str | None = Field(
         default=None,
         pattern=r"^[a-f0-9-]{8,64}$",
-        description="Identificador opcional del trabajo para abrir su subcarpeta directa.",
     )
 
 
@@ -172,16 +275,3 @@ class OpenFolderResponse(BaseModel):
     success: bool
     path: str
     message: str
-
-
-class HealthResponse(BaseModel):
-    """Diagnóstico del entorno local y binarios disponibles."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["ok"]
-    platform: str
-    ffmpeg_available: bool
-    yt_dlp_available: bool
-    gallery_dl_available: bool
-    downloads_dir: str
