@@ -1,0 +1,6 @@
+{
+  "name": "MediaVault DL",
+  "description": "Aplicación web local con FastAPI, yt-dlp y gallery-dl para descargar videos, audio y galerías multimedia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
