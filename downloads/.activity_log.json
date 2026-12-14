@@ -1,0 +1,55 @@
+[
+  {
+    "log_id": "20471724-2",
+    "timestamp": "2026-12-14T22:51:25.846Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "580037c5-8",
+    "timestamp": "2026-12-14T22:51:06.255Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "Este video está restringido en la región actual o fue retirado.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "22dff4aa-0",
+    "timestamp": "2026-12-14T21:57:03.119Z",
+    "level": "error",
+    "action": "Descarga no completada",
+    "message": "Esta plataforma requiere el servicio local de escritorio",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": {
+      "summary": "Esta plataforma requiere el servicio local de escritorio",
+      "explanation": "YouTube separa sus pistas de video y audio en flujos protegidos que necesitan procesamiento local para unirse en MP4.",
+      "suggestion": "Ya pudiste validar su vista previa arriba. Ejecuta el servidor FastAPI local con ffmpeg para descargar archivos completos de esta plataforma."
+    }
+  },
+  {
+    "log_id": "00d109e6-a",
+    "timestamp": "2026-12-14T21:57:03.085Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": null
+  },
+  {
+    "log_id": "0933b565-6",
+    "timestamp": "2026-12-14T21:56:32.129Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «CORTIS reacts to their Watch History (GREENGREEN) | Watch History» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": null
+  }
+]

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -7,6 +8,8 @@ import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 
 const PORT = 3000;
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const BASE_DIR = process.cwd();
 const DOWNLOADS_DIR = path.resolve(BASE_DIR, 'downloads');
 const HISTORY_FILE = path.join(DOWNLOADS_DIR, '.history.json');
@@ -204,14 +207,20 @@ function detectPlatformName(urlStr: string): string {
   if (host.includes('tiktok.com')) return 'TikTok';
   if (host.includes('reddit.com') || host.includes('redd.it')) return 'Reddit';
   if (host.includes('twitch.tv')) return 'Twitch';
+  if (host.includes('pornhub.')) return 'Pornhub';
   return host.replace(/^www\./, '') || 'Web';
 }
 
-function toProxyUrl(remoteUrl: string | null | undefined): string | null {
+function toProxyUrl(remoteUrl: string | null | undefined, referer?: string): string | null {
   if (!remoteUrl || (!remoteUrl.startsWith('http://') && !remoteUrl.startsWith('https://'))) {
     return null;
   }
-  return `/api/preview-proxy?url=${encodeURIComponent(remoteUrl)}`;
+  const refParam = referer ? `&ref=${encodeURIComponent(referer)}` : '';
+  return `/api/preview-proxy?url=${encodeURIComponent(remoteUrl)}${refParam}`;
+}
+
+function toHlsPreviewUrl(hlsUrl: string, referer: string): string {
+  return `/api/hls-preview?url=${encodeURIComponent(hlsUrl)}&ref=${encodeURIComponent(referer)}`;
 }
 
 function sanitizeFilename(name: string, fallback = 'archivo_media'): string {
@@ -254,9 +263,48 @@ function extractMetaTag(html: string, key: string): string | null {
   return val ? val.replace(/&amp;/g, '&').trim() : null;
 }
 
+interface DirectDownloadItem {
+  url: string;
+  mediaType: 'video' | 'audio' | 'image';
+  ext: string;
+  kind?: 'direct' | 'hls';
+  referer?: string;
+  qualityVariants?: Array<{ quality: number; url: string }>;
+}
+
+function extractBalancedJsonObject(text: string, startIndex: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 async function inspectUrlPreview(rawUrl: string): Promise<{
   preview: PreviewResult;
-  directItems: Array<{ url: string; mediaType: 'video' | 'audio' | 'image'; ext: string }>;
+  directItems: DirectDownloadItem[];
 }> {
   const parsed = await assertSafePublicUrl(rawUrl);
   const urlStr = parsed.toString();
@@ -472,13 +520,148 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     }
   }
 
-  // 6. Respaldo general OpenGraph
+  // 6. Pornhub (videos públicos con cookie de edad estándar y streams HLS)
+  if (platform === 'Pornhub') {
+    const phRes = await fetch(urlStr, {
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+        Cookie: 'accessAgeDisclaimerPH=1; age_verified=1; platform=pc',
+        Referer: 'https://www.pornhub.com/',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!phRes.ok) {
+      throw new Error(
+        phRes.status === 404
+          ? 'El video no existe o fue eliminado de la plataforma.'
+          : 'La plataforma bloqueó temporalmente la consulta desde este servidor.'
+      );
+    }
+
+    const html = (await phRes.text()).slice(0, 2_500_000);
+    if (
+      /This video has been removed|video is unavailable|Error 404|video_unavailable\s*:\s*true/i.test(
+        html
+      ) &&
+      !html.includes('mediaDefinitions')
+    ) {
+      throw new Error('Este video fue eliminado o no está disponible en tu región.');
+    }
+
+    const fvMarker = html.match(/var\s+flashvars_\d+\s*=\s*\{/);
+    if (!fvMarker || fvMarker.index === undefined) {
+      throw new Error(
+        'No encontramos el reproductor de video en este enlace. Asegúrate de copiar la URL directa del video.'
+      );
+    }
+
+    const braceStart = html.indexOf('{', fvMarker.index);
+    const rawJson = braceStart >= 0 ? extractBalancedJsonObject(html, braceStart) : null;
+    if (!rawJson) {
+      throw new Error('No fue posible interpretar los datos del video en esta página.');
+    }
+
+    const fv = JSON.parse(rawJson) as any;
+    const isFlagTrue = (val: unknown) => val === true || val === 'true' || val === 1 || val === '1';
+    if (isFlagTrue(fv.video_unavailable) || isFlagTrue(fv.video_unavailable_country)) {
+      throw new Error('Este video está restringido en la región actual o fue retirado.');
+    }
+
+    const mediaDefs: any[] = Array.isArray(fv.mediaDefinitions) ? fv.mediaDefinitions : [];
+    const hlsVariants: Array<{ quality: number; url: string }> = [];
+    const directMp4Variants: Array<{ quality: number; url: string }> = [];
+
+    for (const def of mediaDefs) {
+      if (!def || typeof def.videoUrl !== 'string' || !def.videoUrl.startsWith('http')) continue;
+      const qNum = Number(Array.isArray(def.quality) ? def.quality[0] : def.quality) || 0;
+      if (def.format === 'hls') {
+        hlsVariants.push({ quality: qNum, url: def.videoUrl });
+      } else if (def.format === 'mp4' && !def.remote) {
+        directMp4Variants.push({ quality: qNum, url: def.videoUrl });
+      }
+    }
+
+    hlsVariants.sort((a, b) => b.quality - a.quality);
+    directMp4Variants.sort((a, b) => b.quality - a.quality);
+
+    if (hlsVariants.length === 0 && directMp4Variants.length === 0) {
+      throw new Error(
+        'El video es privado o requiere una cuenta con sesión iniciada para acceder a sus flujos.'
+      );
+    }
+
+    const referer = 'https://www.pornhub.com/';
+    const title = String(fv.video_title || extractMetaTag(html, 'og:title') || 'Video de Pornhub');
+    const authorMatch = html.match(/class=["'][^"']*usernameWrap[^"']*["'][\s\S]*?<a[^>]*>([^<]+)<\/a>/i);
+    const uploader = authorMatch?.[1]?.trim() || 'Pornhub';
+    const durationSec = Number(fv.video_duration) || null;
+    const thumb = toProxyUrl(fv.image_url || extractMetaTag(html, 'og:image'), referer);
+
+    // Usar calidad media (480p/720p) para vista previa rápida en navegador y máxima para descarga
+    const previewHls =
+      hlsVariants.find((v) => v.quality === 480) ||
+      hlsVariants.find((v) => v.quality === 720) ||
+      hlsVariants[hlsVariants.length - 1];
+
+    const previewStream = directMp4Variants[0]
+      ? toProxyUrl(directMp4Variants[0].url, referer)
+      : previewHls
+      ? toHlsPreviewUrl(previewHls.url, referer)
+      : null;
+
+    const primaryDownload = directMp4Variants[0]
+      ? {
+          url: directMp4Variants[0].url,
+          mediaType: 'video' as const,
+          ext: '.mp4',
+          kind: 'direct' as const,
+          referer,
+          qualityVariants: directMp4Variants,
+        }
+      : {
+          url: hlsVariants[0].url,
+          mediaType: 'video' as const,
+          ext: '.mp4',
+          kind: 'hls' as const,
+          referer,
+          qualityVariants: hlsVariants,
+        };
+
+    return {
+      preview: {
+        url: urlStr,
+        platform: 'Pornhub',
+        title,
+        uploader,
+        duration_seconds: durationSec,
+        suggested_mode: 'video',
+        thumbnail_url: thumb,
+        preview_video_url: previewStream,
+        items_count: 1,
+        items: [
+          {
+            title,
+            media_type: 'video',
+            thumbnail_url: thumb,
+            preview_stream_url: previewStream,
+          },
+        ],
+      },
+      directItems: [primaryDownload],
+    };
+  }
+
+  // 7. Respaldo general OpenGraph
   const htmlRes = await fetch(urlStr, {
     headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      'User-Agent': BROWSER_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
     },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(12000),
   });
 
   if (!htmlRes.ok) {
@@ -489,19 +672,33 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     );
   }
 
-  const html = (await htmlRes.text()).slice(0, 500_000);
+  const html = (await htmlRes.text()).slice(0, 2_500_000);
   const ogTitle =
     extractMetaTag(html, 'og:title') ||
     html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ||
     `Contenido de ${platform}`;
   const ogImage = extractMetaTag(html, 'og:image');
-  const ogVideo = extractMetaTag(html, 'og:video:secure_url') || extractMetaTag(html, 'og:video');
+  let ogVideo = extractMetaTag(html, 'og:video:secure_url') || extractMetaTag(html, 'og:video');
 
-  const directItems: Array<{ url: string; mediaType: 'video' | 'audio' | 'image'; ext: string }> = [];
+  if (!ogVideo) {
+    const sourceMatch = html.match(/<(?:video|source)[^>]+src=["'](https?:\/\/[^"']+\.(?:mp4|webm|m3u8)[^"']*)["']/i);
+    if (sourceMatch?.[1]) {
+      ogVideo = sourceMatch[1];
+    }
+  }
+
+  const directItems: DirectDownloadItem[] = [];
   if (ogVideo && /^https?:\/\//i.test(ogVideo)) {
-    directItems.push({ url: ogVideo, mediaType: 'video', ext: '.mp4' });
+    const isHls = /\.m3u8(\?|$)/i.test(ogVideo);
+    directItems.push({
+      url: ogVideo,
+      mediaType: 'video',
+      ext: '.mp4',
+      kind: isHls ? 'hls' : 'direct',
+      referer: urlStr,
+    });
   } else if (ogImage && /^https?:\/\//i.test(ogImage)) {
-    directItems.push({ url: ogImage, mediaType: 'image', ext: '.jpg' });
+    directItems.push({ url: ogImage, mediaType: 'image', ext: '.jpg', kind: 'direct' });
   }
 
   if (!ogImage && !ogVideo) {
@@ -510,6 +707,11 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     );
   }
 
+  const previewStreamUrl =
+    ogVideo && /\.m3u8(\?|$)/i.test(ogVideo)
+      ? toHlsPreviewUrl(ogVideo, urlStr)
+      : toProxyUrl(ogVideo, urlStr);
+
   return {
     preview: {
       url: urlStr,
@@ -517,15 +719,15 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       title: ogTitle,
       uploader: platform,
       suggested_mode: ogVideo ? 'video' : 'gallery',
-      thumbnail_url: toProxyUrl(ogImage),
-      preview_video_url: toProxyUrl(ogVideo),
+      thumbnail_url: toProxyUrl(ogImage, urlStr),
+      preview_video_url: previewStreamUrl,
       items_count: 1,
       items: [
         {
           title: ogTitle,
           media_type: ogVideo ? 'video' : 'image',
-          thumbnail_url: toProxyUrl(ogImage),
-          preview_stream_url: toProxyUrl(ogVideo),
+          thumbnail_url: toProxyUrl(ogImage, urlStr),
+          preview_stream_url: previewStreamUrl,
         },
       ],
     },
@@ -576,13 +778,16 @@ async function startServer() {
 
   app.get('/api/preview-proxy', async (req: Request, res: Response) => {
     const rawUrl = String(req.query.url || '');
+    const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
     try {
       const safeUrl = await assertSafePublicUrl(rawUrl);
+      const headers: Record<string, string> = { 'User-Agent': BROWSER_UA };
+      if (rawRef) {
+        const safeRef = await assertSafePublicUrl(rawRef);
+        headers.Referer = safeRef.toString();
+      }
       const upstream = await fetch(safeUrl.toString(), {
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
-        },
+        headers,
         signal: AbortSignal.timeout(15000),
       });
       const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -608,6 +813,55 @@ async function startServer() {
       res.send(buffer);
     } catch {
       res.status(502).json({ detail: 'No se pudo cargar la miniatura.' });
+    }
+  });
+
+  app.get('/api/hls-preview', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '');
+    const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
+    try {
+      const safeUrl = await assertSafePublicUrl(rawUrl);
+      let headerLines = '';
+      if (rawRef) {
+        const safeRef = await assertSafePublicUrl(rawRef);
+        headerLines = `Referer: ${safeRef.origin}/\r\nOrigin: ${safeRef.origin}\r\n`;
+      }
+
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      const args = [
+        '-loglevel',
+        'error',
+        '-user_agent',
+        BROWSER_UA,
+        ...(headerLines ? ['-headers', headerLines] : []),
+        '-i',
+        safeUrl.toString(),
+        '-t',
+        '120',
+        '-c',
+        'copy',
+        '-f',
+        'mp4',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof',
+        'pipe:1',
+      ];
+
+      const ff = spawn('ffmpeg', args, { shell: false });
+      ff.stdout.pipe(res);
+
+      const cleanup = () => {
+        if (!ff.killed) ff.kill('SIGKILL');
+      };
+      req.on('close', cleanup);
+      ff.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+    } catch {
+      res.status(400).json({ detail: 'Enlace de vista previa no válido.' });
     }
   });
 
@@ -714,6 +968,90 @@ async function startServer() {
         const savedFiles: DownloadedFileInfo[] = [];
         for (let i = 0; i < directItems.length; i += 1) {
           const item = directItems[i];
+          const baseTitle = sanitizeFilename(preview.title || 'media');
+          const stem = path.parse(baseTitle).name || 'media';
+
+          if (item.kind === 'hls') {
+            const targetQualityNum = quality === 'best' ? 9999 : Number(quality) || 9999;
+            const variants = item.qualityVariants?.length
+              ? item.qualityVariants
+              : [{ quality: 0, url: item.url }];
+            const chosen =
+              variants.find((v) => v.quality <= targetQualityNum) || variants[variants.length - 1];
+
+            const safeRemote = await assertSafePublicUrl(chosen.url);
+            const isAudio = mode === 'audio';
+            const outExt = isAudio ? '.mp3' : '.mp4';
+            const filename = `${stem}_${i + 1}${outExt}`;
+            const targetFile = resolveSafeDownloadFile(jobId, filename);
+
+            let headerLines = '';
+            if (item.referer) {
+              const safeRef = await assertSafePublicUrl(item.referer);
+              headerLines = `Referer: ${safeRef.origin}/\r\nOrigin: ${safeRef.origin}\r\n`;
+            }
+
+            updateJob({
+              progress_percent: 15,
+              status_message: isAudio ? 'Extrayendo pista de audio...' : 'Descargando flujo de video...',
+            });
+
+            await new Promise<void>((resolve, reject) => {
+              const ffArgs = [
+                '-y',
+                '-user_agent',
+                BROWSER_UA,
+                ...(headerLines ? ['-headers', headerLines] : []),
+                '-i',
+                safeRemote.toString(),
+                ...(isAudio
+                  ? ['-vn', '-c:a', 'libmp3lame', '-q:a', '2']
+                  : ['-c', 'copy', '-movflags', '+faststart']),
+                targetFile,
+              ];
+
+              const ff = spawn('ffmpeg', ffArgs, { shell: false });
+              let stderrTail = '';
+
+              ff.stderr.on('data', (chunk: Buffer) => {
+                const text = chunk.toString('utf-8');
+                stderrTail = (stderrTail + text).slice(-1500);
+                const tMatch = text.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+                if (tMatch && preview.duration_seconds && preview.duration_seconds > 0) {
+                  const secs =
+                    Number(tMatch[1]) * 3600 + Number(tMatch[2]) * 60 + Number(tMatch[3]);
+                  const pct = Math.min(96, Math.max(15, Math.round((secs / preview.duration_seconds) * 95)));
+                  updateJob({
+                    progress_percent: pct,
+                    status_message: `Procesando video (${pct}%)...`,
+                  });
+                }
+              });
+
+              ff.on('error', (err) => reject(err));
+              ff.on('close', (code) => {
+                if (code === 0 && fs.existsSync(targetFile) && fs.statSync(targetFile).size > 0) {
+                  resolve();
+                } else {
+                  reject(new Error(`No se pudo completar la conversión del flujo (${stderrTail.slice(-180)})`));
+                }
+              });
+            });
+
+            const statSize = fs.statSync(targetFile).size;
+            const relPath = `${jobId}/${filename}`;
+            const encPath = `${encodeURIComponent(jobId)}/${encodeURIComponent(filename)}`;
+            savedFiles.push({
+              filename,
+              relative_path: relPath,
+              size_bytes: statSize,
+              media_type: isAudio ? 'audio' : 'video',
+              stream_url: `/api/media/${encPath}`,
+              download_url: `/api/files/${encPath}`,
+            });
+            continue;
+          }
+
           const pct = Math.round(30 + ((i + 1) / directItems.length) * 65);
           updateJob({
             progress_percent: pct,
@@ -721,11 +1059,17 @@ async function startServer() {
           });
 
           const safeRemote = await assertSafePublicUrl(item.url);
-          const resp = await fetch(safeRemote.toString(), { signal: AbortSignal.timeout(30000) });
+          const headers: Record<string, string> = { 'User-Agent': BROWSER_UA };
+          if (item.referer) {
+            const safeRef = await assertSafePublicUrl(item.referer);
+            headers.Referer = safeRef.toString();
+          }
+          const resp = await fetch(safeRemote.toString(), {
+            headers,
+            signal: AbortSignal.timeout(30000),
+          });
           if (!resp.ok) continue;
           const bytes = Buffer.from(await resp.arrayBuffer());
-          const baseTitle = sanitizeFilename(preview.title || 'media');
-          const stem = path.parse(baseTitle).name || 'media';
           const filename = `${stem}_${i + 1}${item.ext}`;
           const targetFile = resolveSafeDownloadFile(jobId, filename);
           fs.writeFileSync(targetFile, bytes);

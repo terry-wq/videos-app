@@ -209,7 +209,14 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             suggestion="Cierra completamente el navegador elegido e inténtalo de nuevo, o cambia a Firefox.",
         )
 
-    if any(k in lowered for k in ("sign in", "login required", "cookies", "private", "age-restricted", "confirm your age", "members-only", "protected tweets")):
+    if any(k in lowered for k in ("geo-restricted", "not available in your country", "geoblocked", "country")):
+        return HumanErrorInfo(
+            summary="Video bloqueado por región geográfica",
+            explanation="La plataforma restringe la reproducción de este video en la ubicación actual de tu red.",
+            suggestion="Verifica si puedes abrirlo directamente en tu navegador desde tu red actual.",
+        )
+
+    if any(k in lowered for k in ("sign in", "login required", "private", "members-only", "protected tweets", "confirm your age")):
         return HumanErrorInfo(
             summary="Este contenido requiere sesión iniciada",
             explanation="La publicación es privada, restringida por edad o visible solo para usuarios registrados.",
@@ -254,25 +261,27 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
     return HumanErrorInfo(
         summary="No pudimos procesar este enlace",
         explanation="La plataforma cambió temporalmente su formato o bloqueó la extracción automática.",
-        suggestion="Comprueba que el enlace sea público o añade la sesión de tu navegador si requiere inicio de sesión.",
+        suggestion="Comprueba que el enlace sea público, actualiza yt-dlp si es necesario o añade la sesión de tu navegador.",
     )
 
 
-def _is_gallery_fallback_candidate(stderr_log: str) -> bool:
-    """Determina si el fallo corresponde a una URL de imágenes o galería."""
+_VIDEO_ONLY_HOSTS = ("pornhub.", "youtube.com", "youtu.be", "twitch.tv", "vimeo.com", "xvideos.", "xnxx.")
+
+
+def _is_gallery_fallback_candidate(stderr_log: str, url: str) -> bool:
+    """Determina si el fallo corresponde exclusivamente a una URL de imágenes o galería."""
+    host = (urlparse(url).hostname or "").lower()
+    if any(token in host for token in _VIDEO_ONLY_HOSTS):
+        return False
+
     lowered = stderr_log.lower()
     fallback_markers = (
         "unsupported url",
         "no video formats found",
         "there is no video",
         "does not contain a video",
-        "requested format is not available",
         "no media found",
         "unable to extract video",
-        "http error 404",
-        "image",
-        "photo",
-        "gallery",
     )
     return any(marker in lowered for marker in fallback_markers)
 
@@ -376,6 +385,34 @@ class DownloaderStrategy(ABC):
         """Ejecuta la descarga en el directorio objetivo reportando progreso."""
 
 
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None:
+    """Agrega cabeceras estándar de navegador y cookies públicas de consentimiento si aplican."""
+    cmd.extend(
+        [
+            "--user-agent",
+            _BROWSER_UA,
+            "--add-header",
+            "Accept-Language:en-US,en;q=0.9,es;q=0.8",
+        ]
+    )
+    host = (urlparse(url).hostname or "").lower()
+    if browser == BrowserType.NONE and "pornhub." in host:
+        cmd.extend(
+            [
+                "--add-header",
+                "Cookie:accessAgeDisclaimerPH=1; age_verified=1; platform=pc",
+                "--add-header",
+                "Referer:https://www.pornhub.com/",
+            ]
+        )
+
+
 class YtDlpStrategy(DownloaderStrategy):
     """Estrategia principal de video y audio."""
 
@@ -392,6 +429,8 @@ class YtDlpStrategy(DownloaderStrategy):
             "--no-exec",
             "--no-overwrites",
             "--restrict-filenames",
+            "--concurrent-fragments",
+            "4",
             "--newline",
             "--no-color",
             "--paths",
@@ -399,6 +438,8 @@ class YtDlpStrategy(DownloaderStrategy):
             "-o",
             output_template,
         ]
+
+        _append_site_headers(cmd, url, request.browser)
 
         if request.mode == DownloadMode.AUDIO:
             if ffmpeg_available:
@@ -458,7 +499,7 @@ class YtDlpStrategy(DownloaderStrategy):
                 cookie_warning=cookie_warning,
             )
 
-        should_fallback = cookie_warning is None and _is_gallery_fallback_candidate(combined_log)
+        should_fallback = cookie_warning is None and _is_gallery_fallback_candidate(combined_log, url)
         return StrategyOutcome(
             success=False,
             used_gallery_engine=False,
@@ -745,6 +786,7 @@ class MediaDownloaderService:
             "--skip-download",
             "--no-exec",
         ]
+        _append_site_headers(yt_cmd, url_str, request.browser)
         if request.browser != BrowserType.NONE:
             yt_cmd.extend(["--cookies-from-browser", request.browser.value])
         yt_cmd.extend(["--", url_str])
@@ -758,8 +800,24 @@ class MediaDownloaderService:
                 duration = info.get("duration")
                 thumb = _build_proxy_url(info.get("thumbnail"))
                 direct_video = None
-                if isinstance(info.get("url"), str) and info.get("ext") in {"mp4", "webm"}:
+                if (
+                    isinstance(info.get("url"), str)
+                    and info.get("ext") in {"mp4", "webm"}
+                    and info.get("protocol") in {None, "http", "https"}
+                ):
                     direct_video = _build_proxy_url(info.get("url"))
+                elif isinstance(info.get("formats"), list):
+                    for fmt in reversed(info["formats"]):
+                        if (
+                            isinstance(fmt, dict)
+                            and fmt.get("ext") == "mp4"
+                            and fmt.get("vcodec") not in {None, "none"}
+                            and fmt.get("acodec") not in {None, "none"}
+                            and fmt.get("protocol") in {"http", "https"}
+                            and isinstance(fmt.get("url"), str)
+                        ):
+                            direct_video = _build_proxy_url(fmt["url"])
+                            break
 
                 items = [
                     PreviewMediaItem(
