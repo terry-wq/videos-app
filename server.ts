@@ -167,10 +167,60 @@ function isPrivateIp(ip: string): boolean {
   return true;
 }
 
+function extractInputUrl(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+
+  const iframeMatch = trimmed.match(/src=["'](https?:\/\/[^"']+)["']/i);
+  if (iframeMatch?.[1]) {
+    return iframeMatch[1].trim();
+  }
+
+  const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch?.[0]) {
+    return urlMatch[0].replace(/[),.;]+$/, '');
+  }
+
+  if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/|\?|$)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+
+  return trimmed;
+}
+
+function normalizePornhubUrl(parsed: URL): URL {
+  const host = parsed.hostname.toLowerCase();
+  if (!host.includes('pornhub.')) {
+    return parsed;
+  }
+
+  const embedMatch = parsed.pathname.match(/\/embed\/([a-zA-Z0-9]+)/i);
+  const viewkeyParam = parsed.searchParams.get('viewkey');
+  const viewkey = embedMatch?.[1] || viewkeyParam;
+
+  if (viewkey) {
+    const cleanHost =
+      host.startsWith('m.') || host.endsWith('.org') || host.endsWith('.net') || embedMatch
+        ? 'www.pornhub.com'
+        : host;
+    return new URL(`https://${cleanHost}/view_video.php?viewkey=${encodeURIComponent(viewkey)}`);
+  }
+
+  if (host.startsWith('m.') || host.endsWith('.org') || host.endsWith('.net')) {
+    const rewritten = new URL(parsed.toString());
+    rewritten.hostname = 'www.pornhub.com';
+    rewritten.protocol = 'https:';
+    return rewritten;
+  }
+
+  return parsed;
+}
+
 async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  const extracted = extractInputUrl(rawUrl);
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl.trim());
+    parsed = new URL(extracted);
   } catch {
     throw new Error('El enlace no tiene un formato válido. Asegúrate de incluir https://');
   }
@@ -178,6 +228,8 @@ async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Solo se admiten enlaces web HTTP o HTTPS.');
   }
+
+  parsed = normalizePornhubUrl(parsed);
 
   const host = parsed.hostname.toLowerCase();
   if (!host || host === 'localhost' || host.endsWith('.local')) {
@@ -200,15 +252,19 @@ async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
 }
 
 function detectPlatformName(urlStr: string): string {
-  const host = new URL(urlStr).hostname.toLowerCase();
-  if (host.includes('youtube.com') || host.includes('youtu.be')) return 'YouTube';
-  if (host.includes('twitter.com') || host.includes('x.com')) return 'X (Twitter)';
-  if (host.includes('instagram.com')) return 'Instagram';
-  if (host.includes('tiktok.com')) return 'TikTok';
-  if (host.includes('reddit.com') || host.includes('redd.it')) return 'Reddit';
-  if (host.includes('twitch.tv')) return 'Twitch';
-  if (host.includes('pornhub.')) return 'Pornhub';
-  return host.replace(/^www\./, '') || 'Web';
+  try {
+    const host = new URL(extractInputUrl(urlStr)).hostname.toLowerCase();
+    if (host.includes('youtube.com') || host.includes('youtu.be')) return 'YouTube';
+    if (host.includes('twitter.com') || host.includes('x.com')) return 'X (Twitter)';
+    if (host.includes('instagram.com')) return 'Instagram';
+    if (host.includes('tiktok.com')) return 'TikTok';
+    if (host.includes('reddit.com') || host.includes('redd.it')) return 'Reddit';
+    if (host.includes('twitch.tv')) return 'Twitch';
+    if (host.includes('pornhub.')) return 'Pornhub';
+    return host.replace(/^www\./, '') || 'Web';
+  } catch {
+    return 'Web';
+  }
 }
 
 function toProxyUrl(remoteUrl: string | null | undefined, referer?: string): string | null {
@@ -220,7 +276,7 @@ function toProxyUrl(remoteUrl: string | null | undefined, referer?: string): str
 }
 
 function toHlsPreviewUrl(hlsUrl: string, referer: string): string {
-  return `/api/hls-preview?url=${encodeURIComponent(hlsUrl)}&ref=${encodeURIComponent(referer)}`;
+  return `/api/hls-proxy?url=${encodeURIComponent(hlsUrl)}&ref=${encodeURIComponent(referer)}`;
 }
 
 function sanitizeFilename(name: string, fallback = 'archivo_media'): string {
@@ -520,18 +576,34 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     }
   }
 
-  // 6. Pornhub (videos públicos con cookie de edad estándar y streams HLS)
+  // 6. Pornhub (videos públicos, embeds, subdominios regionales y streams HLS)
   if (platform === 'Pornhub') {
-    const phRes = await fetch(urlStr, {
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
-        Cookie: 'accessAgeDisclaimerPH=1; age_verified=1; platform=pc',
-        Referer: 'https://www.pornhub.com/',
-      },
-      signal: AbortSignal.timeout(15000),
-    });
+    const normalizedParsed = normalizePornhubUrl(parsed);
+    const normalizedUrl = normalizedParsed.toString();
+    const viewkeyParam = normalizedParsed.searchParams.get('viewkey');
+
+    const fetchPhPage = async (target: string) => {
+      const targetOrigin = new URL(target).origin;
+      return fetch(target, {
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+          Cookie:
+            'accessAgeDisclaimerPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1',
+          Referer: `${targetOrigin}/`,
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+    };
+
+    let phRes = await fetchPhPage(normalizedUrl);
+    if (!phRes.ok && viewkeyParam && normalizedParsed.hostname !== 'www.pornhub.com') {
+      phRes = await fetchPhPage(
+        `https://www.pornhub.com/view_video.php?viewkey=${encodeURIComponent(viewkeyParam)}`
+      );
+    }
 
     if (!phRes.ok) {
       throw new Error(
@@ -541,7 +613,23 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       );
     }
 
-    const html = (await phRes.text()).slice(0, 2_500_000);
+    let html = (await phRes.text()).slice(0, 2_500_000);
+    let effectiveUrl = phRes.url || normalizedUrl;
+
+    // Si la URL era de /shorties/ o similar y contiene un viewkey canónico en HTML, cargamos el video principal
+    if (!/flashvars_\d+/.test(html) && !html.includes('mediaDefinitions')) {
+      const canonicalVk =
+        html.match(/view_video\.php\?viewkey=([a-zA-Z0-9]+)/i)?.[1] || viewkeyParam;
+      if (canonicalVk && !effectiveUrl.includes('view_video.php')) {
+        const retryUrl = `https://www.pornhub.com/view_video.php?viewkey=${encodeURIComponent(canonicalVk)}`;
+        const retryRes = await fetchPhPage(retryUrl);
+        if (retryRes.ok) {
+          html = (await retryRes.text()).slice(0, 2_500_000);
+          effectiveUrl = retryRes.url || retryUrl;
+        }
+      }
+    }
+
     if (
       /This video has been removed|video is unavailable|Error 404|video_unavailable\s*:\s*true/i.test(
         html
@@ -551,20 +639,39 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       throw new Error('Este video fue eliminado o no está disponible en tu región.');
     }
 
-    const fvMarker = html.match(/var\s+flashvars_\d+\s*=\s*\{/);
-    if (!fvMarker || fvMarker.index === undefined) {
+    const fvMarker = html.match(/(?:var|window\.)\s*flashvars_\d+\s*=\s*\{/) ||
+      html.match(/flashvars_\d+\s*=\s*\{/);
+    let fv: any = null;
+
+    if (fvMarker && fvMarker.index !== undefined) {
+      const braceStart = html.indexOf('{', fvMarker.index);
+      const rawJson = braceStart >= 0 ? extractBalancedJsonObject(html, braceStart) : null;
+      if (rawJson) {
+        fv = JSON.parse(rawJson);
+      }
+    }
+
+    if (!fv) {
+      const mediaIdx = html.indexOf('"mediaDefinitions"');
+      if (mediaIdx !== -1) {
+        const arrStart = html.indexOf('[', mediaIdx);
+        const arrEnd = arrStart >= 0 ? html.indexOf('];', arrStart) : -1;
+        if (arrStart >= 0 && arrEnd > arrStart) {
+          try {
+            fv = { mediaDefinitions: JSON.parse(html.slice(arrStart, arrEnd + 1)) };
+          } catch {
+            fv = null;
+          }
+        }
+      }
+    }
+
+    if (!fv) {
       throw new Error(
         'No encontramos el reproductor de video en este enlace. Asegúrate de copiar la URL directa del video.'
       );
     }
 
-    const braceStart = html.indexOf('{', fvMarker.index);
-    const rawJson = braceStart >= 0 ? extractBalancedJsonObject(html, braceStart) : null;
-    if (!rawJson) {
-      throw new Error('No fue posible interpretar los datos del video en esta página.');
-    }
-
-    const fv = JSON.parse(rawJson) as any;
     const isFlagTrue = (val: unknown) => val === true || val === 'true' || val === 1 || val === '1';
     if (isFlagTrue(fv.video_unavailable) || isFlagTrue(fv.video_unavailable_country)) {
       throw new Error('Este video está restringido en la región actual o fue retirado.');
@@ -573,14 +680,62 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     const mediaDefs: any[] = Array.isArray(fv.mediaDefinitions) ? fv.mediaDefinitions : [];
     const hlsVariants: Array<{ quality: number; url: string }> = [];
     const directMp4Variants: Array<{ quality: number; url: string }> = [];
+    const remoteMp4Endpoints: string[] = [];
+
+    const resolveMediaUrl = (raw: string): string =>
+      raw.startsWith('//') ? `https:${raw}` : raw;
 
     for (const def of mediaDefs) {
-      if (!def || typeof def.videoUrl !== 'string' || !def.videoUrl.startsWith('http')) continue;
+      if (!def || typeof def.videoUrl !== 'string') continue;
+      const resolvedVideoUrl = resolveMediaUrl(def.videoUrl.trim());
+      if (!resolvedVideoUrl.startsWith('http')) continue;
       const qNum = Number(Array.isArray(def.quality) ? def.quality[0] : def.quality) || 0;
       if (def.format === 'hls') {
-        hlsVariants.push({ quality: qNum, url: def.videoUrl });
+        hlsVariants.push({ quality: qNum, url: resolvedVideoUrl });
       } else if (def.format === 'mp4' && !def.remote) {
-        directMp4Variants.push({ quality: qNum, url: def.videoUrl });
+        directMp4Variants.push({ quality: qNum, url: resolvedVideoUrl });
+      } else if (def.format === 'mp4' && def.remote) {
+        remoteMp4Endpoints.push(resolvedVideoUrl);
+      }
+    }
+
+    // Respaldo: si no vinieron HLS directos, consultar el endpoint remoto get_media
+    if (hlsVariants.length === 0 && directMp4Variants.length === 0 && remoteMp4Endpoints.length > 0) {
+      for (const endpoint of remoteMp4Endpoints) {
+        try {
+          const safeEndpoint = await assertSafePublicUrl(endpoint);
+          const gmRes = await fetch(safeEndpoint.toString(), {
+            headers: {
+              'User-Agent': BROWSER_UA,
+              Accept: 'application/json, text/plain, */*',
+              Cookie:
+                'accessAgeDisclaimerPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1',
+              Referer: effectiveUrl,
+            },
+            signal: AbortSignal.timeout(10000),
+          });
+          const ct = (gmRes.headers.get('content-type') || '').toLowerCase();
+          if (gmRes.ok && ct.includes('json')) {
+            const list = (await gmRes.json()) as any[];
+            if (Array.isArray(list)) {
+              for (const item of list) {
+                if (item && typeof item.videoUrl === 'string') {
+                  const u = resolveMediaUrl(item.videoUrl.trim());
+                  const q = Number(item.quality) || 0;
+                  if (u.startsWith('http')) {
+                    if (item.format === 'hls' || u.includes('.m3u8')) {
+                      hlsVariants.push({ quality: q, url: u });
+                    } else {
+                      directMp4Variants.push({ quality: q, url: u });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } catch {
+          // Intentar siguiente endpoint
+        }
       }
     }
 
@@ -593,12 +748,13 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       );
     }
 
-    const referer = 'https://www.pornhub.com/';
+    const referer = `${new URL(effectiveUrl).origin}/`;
     const title = String(fv.video_title || extractMetaTag(html, 'og:title') || 'Video de Pornhub');
     const authorMatch = html.match(/class=["'][^"']*usernameWrap[^"']*["'][\s\S]*?<a[^>]*>([^<]+)<\/a>/i);
     const uploader = authorMatch?.[1]?.trim() || 'Pornhub';
     const durationSec = Number(fv.video_duration) || null;
-    const thumb = toProxyUrl(fv.image_url || extractMetaTag(html, 'og:image'), referer);
+    const rawThumb = fv.image_url || extractMetaTag(html, 'og:image');
+    const thumb = toProxyUrl(rawThumb ? resolveMediaUrl(String(rawThumb)) : null, referer);
 
     // Usar calidad media (480p/720p) para vista previa rápida en navegador y máxima para descarga
     const previewHls =
@@ -632,7 +788,7 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
 
     return {
       preview: {
-        url: urlStr,
+        url: effectiveUrl,
         platform: 'Pornhub',
         title,
         uploader,
@@ -816,6 +972,100 @@ async function startServer() {
     }
   });
 
+  app.get('/api/hls-proxy', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '');
+    const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
+    try {
+      const safeUrl = await assertSafePublicUrl(rawUrl);
+      const headers: Record<string, string> = {
+        'User-Agent': BROWSER_UA,
+        'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+      };
+      let refStr = '';
+      if (rawRef) {
+        const safeRef = await assertSafePublicUrl(rawRef);
+        refStr = safeRef.toString();
+        headers.Referer = `${safeRef.origin}/`;
+        headers.Origin = safeRef.origin;
+      }
+      if (typeof req.headers.range === 'string') {
+        headers.Range = req.headers.range;
+      }
+
+      const upstream = await fetch(safeUrl.toString(), {
+        headers,
+        signal: AbortSignal.timeout(20000),
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status).json({ detail: 'No se pudo cargar el flujo HLS.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      const isPlaylist =
+        contentType.includes('mpegurl') || safeUrl.pathname.toLowerCase().endsWith('.m3u8');
+
+      if (isPlaylist) {
+        const text = await upstream.text();
+        const basePlaylistUrl = upstream.url || safeUrl.toString();
+        const wrapUri = (rawLineOrUri: string) => {
+          const abs = new URL(rawLineOrUri, basePlaylistUrl).toString();
+          const refParam = refStr ? `&ref=${encodeURIComponent(refStr)}` : '';
+          return `/api/hls-proxy?url=${encodeURIComponent(abs)}${refParam}`;
+        };
+
+        const rewritten = text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+                try {
+                  return `URI="${wrapUri(uri)}"`;
+                } catch {
+                  return `URI="${uri}"`;
+                }
+              });
+            }
+            try {
+              return wrapUri(trimmed);
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(rewritten);
+        return;
+      }
+
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      if (buffer.length > 35 * 1024 * 1024) {
+        res.status(413).json({ detail: 'Segmento demasiado grande.' });
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', contentType || 'video/mp2t');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.setHeader('Cache-Control', 'public, max-age=120');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(buffer);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ detail: 'No se pudo cargar el flujo de vista previa.' });
+      }
+    }
+  });
+
   app.get('/api/hls-preview', async (req: Request, res: Response) => {
     const rawUrl = String(req.query.url || '');
     const rawRef = typeof req.query.ref === 'string' ? req.query.ref : '';
@@ -834,6 +1084,12 @@ async function startServer() {
       const args = [
         '-loglevel',
         'error',
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_delay_max',
+        '2',
         '-user_agent',
         BROWSER_UA,
         ...(headerLines ? ['-headers', headerLines] : []),
@@ -999,6 +1255,12 @@ async function startServer() {
             await new Promise<void>((resolve, reject) => {
               const ffArgs = [
                 '-y',
+                '-reconnect',
+                '1',
+                '-reconnect_streamed',
+                '1',
+                '-reconnect_delay_max',
+                '3',
                 '-user_agent',
                 BROWSER_UA,
                 ...(headerLines ? ['-headers', headerLines] : []),

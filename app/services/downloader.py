@@ -403,12 +403,13 @@ def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None
     )
     host = (urlparse(url).hostname or "").lower()
     if browser == BrowserType.NONE and "pornhub." in host:
+        origin = f"{urlparse(url).scheme or 'https'}://{host}/"
         cmd.extend(
             [
                 "--add-header",
-                "Cookie:accessAgeDisclaimerPH=1; age_verified=1; platform=pc",
+                "Cookie:accessAgeDisclaimerPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1",
                 "--add-header",
-                "Referer:https://www.pornhub.com/",
+                f"Referer:{origin}",
             ]
         )
 

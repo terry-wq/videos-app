@@ -4,6 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
 import {
   AlertTriangle,
   Clipboard,
@@ -127,16 +128,93 @@ function formatDuration(seconds: number | null | undefined): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+function extractCleanUrl(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+
+  const iframeMatch = trimmed.match(/src=["'](https?:\/\/[^"']+)["']/i);
+  if (iframeMatch?.[1]) {
+    return iframeMatch[1].trim();
+  }
+
+  const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch?.[0]) {
+    return urlMatch[0].replace(/[),.;]+$/, '');
+  }
+
+  if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/|\?|$)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+
+  return trimmed;
+}
+
 function detectPlatform(rawUrl: string): string {
-  const lower = rawUrl.toLowerCase().trim();
+  const lower = extractCleanUrl(rawUrl).toLowerCase();
   if (!lower) return 'Videos, audios e imágenes';
   if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'YouTube';
   if (lower.includes('twitter.com') || lower.includes('x.com')) return 'X (Twitter)';
   if (lower.includes('instagram.com')) return 'Instagram';
+  if (lower.includes('facebook.com') || lower.includes('fb.watch')) return 'Facebook';
   if (lower.includes('tiktok.com')) return 'TikTok';
   if (lower.includes('reddit.com') || lower.includes('redd.it')) return 'Reddit';
   if (lower.includes('twitch.tv')) return 'Twitch';
+  if (lower.includes('pornhub.')) return 'Pornhub';
   return 'Enlace web';
+}
+
+function HlsVideoPlayer({
+  src,
+  poster,
+  className,
+}: {
+  src: string;
+  poster?: string;
+  className?: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !src) return;
+
+    const isHls = src.includes('/api/hls-proxy') || /\.m3u8(\?|$)/i.test(src);
+    if (!isHls) {
+      video.src = src;
+      return;
+    }
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+      });
+      hls.loadSource(src);
+      hls.attachMedia(video);
+      return () => {
+        hls.destroy();
+      };
+    }
+
+    if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = src;
+      return;
+    }
+
+    // Respaldo universal para navegadores sin MSE ni HLS nativo
+    video.src = src.replace('/api/hls-proxy?', '/api/hls-preview?');
+  }, [src]);
+
+  return (
+    <video
+      ref={videoRef}
+      poster={poster}
+      controls
+      playsInline
+      preload="metadata"
+      className={className}
+    />
+  );
 }
 
 async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -288,10 +366,13 @@ export default function App() {
   );
 
   const handleInspectPreview = async () => {
-    const cleanUrl = url.trim();
+    const cleanUrl = extractCleanUrl(url);
     if (!cleanUrl) {
       showToast('Pega primero el enlace que quieres validar.', 'warning');
       return;
+    }
+    if (cleanUrl !== url) {
+      setUrl(cleanUrl);
     }
 
     setPreviewLoading(true);
@@ -318,10 +399,13 @@ export default function App() {
 
   const handleStartDownload = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleanUrl = url.trim();
+    const cleanUrl = extractCleanUrl(url);
     if (!cleanUrl) {
       showToast('Introduce un enlace válido para descargar.', 'warning');
       return;
+    }
+    if (cleanUrl !== url) {
+      setUrl(cleanUrl);
     }
 
     setSubmitting(true);
@@ -353,8 +437,9 @@ export default function App() {
     }
     try {
       const text = await navigator.clipboard.readText();
-      if (text.trim()) {
-        setUrl(text.trim());
+      const cleaned = extractCleanUrl(text);
+      if (cleaned) {
+        setUrl(cleaned);
       }
     } catch {
       showToast('Pega manualmente el enlace en el campo.', 'warning');
@@ -652,12 +737,9 @@ export default function App() {
                       <div className="flex flex-col gap-4 md:flex-row">
                         <div className="relative aspect-video w-full md:w-64 shrink-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900 flex items-center justify-center">
                           {previewData.preview_video_url ? (
-                            <video
+                            <HlsVideoPlayer
                               src={previewData.preview_video_url}
                               poster={previewData.thumbnail_url || undefined}
-                              controls
-                              playsInline
-                              preload="metadata"
                               className="h-full w-full object-contain bg-black"
                             />
                           ) : previewData.thumbnail_url ? (

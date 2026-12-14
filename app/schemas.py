@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from datetime import datetime
 from enum import Enum
-from typing import Literal
-from urllib.parse import urlparse
+from typing import Any, Literal
+from urllib.parse import parse_qs, quote, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
@@ -57,6 +58,43 @@ class LogLevel(str, Enum):
     ERROR = "error"
 
 
+def extract_and_normalize_url(raw_value: Any) -> Any:
+    """Extrae la URL limpia desde texto compartido o iframes y normaliza enlaces de Pornhub."""
+    if not isinstance(raw_value, str):
+        return raw_value
+
+    text = raw_value.strip()
+    if not text:
+        return text
+
+    iframe_match = re.search(r'src=["\'](https?://[^"\']+)["\']', text, re.IGNORECASE)
+    if iframe_match:
+        text = iframe_match.group(1).strip()
+    else:
+        url_match = re.search(r"https?://[^\s\"'<>]+", text, re.IGNORECASE)
+        if url_match:
+            text = url_match.group(0).rstrip("),.;")
+        elif re.match(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/|\?|$)", text, re.IGNORECASE):
+            text = f"https://{text}"
+
+    parsed = urlparse(text)
+    host = (parsed.hostname or "").lower()
+    if "pornhub." in host:
+        embed_match = re.search(r"/embed/([a-zA-Z0-9]+)", parsed.path, re.IGNORECASE)
+        viewkey = embed_match.group(1) if embed_match else parse_qs(parsed.query).get("viewkey", [None])[0]
+        if viewkey:
+            clean_host = (
+                "www.pornhub.com"
+                if (host.startswith("m.") or host.endswith(".org") or host.endswith(".net") or embed_match)
+                else host
+            )
+            return f"https://{clean_host}/view_video.php?viewkey={quote(viewkey, safe='')}"
+        if host.startswith("m.") or host.endswith(".org") or host.endswith(".net"):
+            return parsed._replace(scheme="https", netloc="www.pornhub.com").geturl()
+
+    return text
+
+
 def validate_public_http_url(value: HttpUrl) -> HttpUrl:
     """Valida que la URL no apunte a direcciones internas o privadas (prevención SSRF)."""
     parsed = urlparse(str(value))
@@ -93,6 +131,11 @@ class PreviewRequest(BaseModel):
 
     url: HttpUrl
     browser: BrowserType = BrowserType.NONE
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _preprocess_url(cls, value: Any) -> Any:
+        return extract_and_normalize_url(value)
 
     @field_validator("url")
     @classmethod
@@ -152,6 +195,11 @@ class DownloadRequest(BaseModel):
     collection_id: str | None = Field(default=None, max_length=64)
     title_hint: str | None = Field(default=None, max_length=200)
     thumbnail_hint: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _preprocess_url(cls, value: Any) -> Any:
+        return extract_and_normalize_url(value)
 
     @field_validator("url")
     @classmethod

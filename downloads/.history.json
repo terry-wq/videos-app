@@ -1,0 +1,44 @@
+[
+  {
+    "job_id": "dd81b18a3eb9",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "title": "Descarga de Pornhub",
+    "platform": "Pornhub",
+    "thumbnail_url": null,
+    "collection_id": null,
+    "mode": "video",
+    "browser": "none",
+    "quality": "480",
+    "status": "running",
+    "progress_percent": 95,
+    "status_message": "Procesando video (95%)...",
+    "created_at": "2026-12-14T23:04:28.076Z",
+    "completed_at": null,
+    "files": [],
+    "error_info": null,
+    "cookie_warning": null
+  },
+  {
+    "job_id": "843461811cb9",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "title": "CORTIS reacts to their Watch History (GREENGREEN) | Watch History",
+    "platform": "YouTube",
+    "thumbnail_url": "/api/preview-proxy?url=https%3A%2F%2Fi.ytimg.com%2Fvi%2FtOOPydwQ5fI%2Fhqdefault.jpg",
+    "collection_id": null,
+    "mode": "video",
+    "browser": "firefox",
+    "quality": "best",
+    "status": "failed",
+    "progress_percent": 0,
+    "status_message": "Esta plataforma requiere el servicio local de escritorio",
+    "created_at": "2026-12-14T21:57:03.085Z",
+    "completed_at": "2026-12-14T21:57:03.119Z",
+    "files": [],
+    "error_info": {
+      "summary": "Esta plataforma requiere el servicio local de escritorio",
+      "explanation": "YouTube separa sus pistas de video y audio en flujos protegidos que necesitan procesamiento local para unirse en MP4.",
+      "suggestion": "Ya pudiste validar su vista previa arriba. Ejecuta el servidor FastAPI local con ffmpeg para descargar archivos completos de esta plataforma."
+    },
+    "cookie_warning": null
+  }
+]
