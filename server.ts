@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import express, { type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 
@@ -214,6 +215,30 @@ function normalizePornhubUrl(parsed: URL): URL {
   }
 
   return parsed;
+}
+
+function solvePornhubRnkeyChallenge(html: string): string | null {
+  if (!html.includes('RNKEY') || !html.includes('document.cookie')) {
+    return null;
+  }
+  const scriptMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/i);
+  if (!scriptMatch?.[1]) return null;
+  try {
+    const doc = { cookie: '' };
+    const sandbox = {
+      document: doc,
+      location: { reload: () => undefined },
+      setTimeout: () => 0,
+      window: {},
+    };
+    vm.runInNewContext(`${scriptMatch[1]}; if (typeof go === 'function') go();`, sandbox, {
+      timeout: 250,
+    });
+    const rnMatch = doc.cookie.match(/RNKEY=[^;]+/);
+    return rnMatch ? rnMatch[0] : null;
+  } catch {
+    return null;
+  }
 }
 
 async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
@@ -581,16 +606,18 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     const normalizedParsed = normalizePornhubUrl(parsed);
     const normalizedUrl = normalizedParsed.toString();
     const viewkeyParam = normalizedParsed.searchParams.get('viewkey');
+    const baseCookies =
+      'accessAgeDisclaimerPH=1; accessAgeDisclaimerUK=1; accessPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1';
 
-    const fetchPhPage = async (target: string) => {
+    const fetchPhPage = async (target: string, extraCookie?: string | null) => {
       const targetOrigin = new URL(target).origin;
+      const cookieHeader = extraCookie ? `${baseCookies}; ${extraCookie}` : baseCookies;
       return fetch(target, {
         headers: {
           'User-Agent': BROWSER_UA,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
-          Cookie:
-            'accessAgeDisclaimerPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1',
+          Cookie: cookieHeader,
           Referer: `${targetOrigin}/`,
         },
         redirect: 'follow',
@@ -616,18 +643,46 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     let html = (await phRes.text()).slice(0, 2_500_000);
     let effectiveUrl = phRes.url || normalizedUrl;
 
+    // Resolver desafío anti-bot RNKEY si la plataforma lo devuelve
+    const rnkeyCookie = solvePornhubRnkeyChallenge(html);
+    if (rnkeyCookie) {
+      const challengedRes = await fetchPhPage(effectiveUrl, rnkeyCookie);
+      if (challengedRes.ok) {
+        html = (await challengedRes.text()).slice(0, 2_500_000);
+        effectiveUrl = challengedRes.url || effectiveUrl;
+      }
+    }
+
     // Si la URL era de /shorties/ o similar y contiene un viewkey canónico en HTML, cargamos el video principal
     if (!/flashvars_\d+/.test(html) && !html.includes('mediaDefinitions')) {
       const canonicalVk =
         html.match(/view_video\.php\?viewkey=([a-zA-Z0-9]+)/i)?.[1] || viewkeyParam;
       if (canonicalVk && !effectiveUrl.includes('view_video.php')) {
         const retryUrl = `https://www.pornhub.com/view_video.php?viewkey=${encodeURIComponent(canonicalVk)}`;
-        const retryRes = await fetchPhPage(retryUrl);
+        const retryRes = await fetchPhPage(retryUrl, rnkeyCookie);
         if (retryRes.ok) {
           html = (await retryRes.text()).slice(0, 2_500_000);
           effectiveUrl = retryRes.url || retryUrl;
         }
       }
+    }
+
+    const effectivePath = (() => {
+      try {
+        return new URL(effectiveUrl).pathname;
+      } catch {
+        return '';
+      }
+    })();
+
+    if (
+      effectivePath === '/' &&
+      !/flashvars_\d+/.test(html) &&
+      !html.includes('mediaDefinitions')
+    ) {
+      throw new Error(
+        'Pornhub redirigió la petición porque este servidor en la nube se ejecuta desde Carolina del Sur (EE. UU.), región con bloqueo legal de contenido adulto. Para descargar enlaces de Pornhub, ejecuta el servidor local FastAPI incluido en tu propia computadora o red.'
+      );
     }
 
     if (
@@ -639,7 +694,8 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       throw new Error('Este video fue eliminado o no está disponible en tu región.');
     }
 
-    const fvMarker = html.match(/(?:var|window\.)\s*flashvars_\d+\s*=\s*\{/) ||
+    const fvMarker =
+      html.match(/(?:var|window\.)\s*flashvars_\d+\s*=\s*\{/) ||
       html.match(/flashvars_\d+\s*=\s*\{/);
     let fv: any = null;
 
@@ -647,7 +703,15 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
       const braceStart = html.indexOf('{', fvMarker.index);
       const rawJson = braceStart >= 0 ? extractBalancedJsonObject(html, braceStart) : null;
       if (rawJson) {
-        fv = JSON.parse(rawJson);
+        try {
+          fv = JSON.parse(rawJson);
+        } catch {
+          try {
+            fv = vm.runInNewContext(`(${rawJson})`, {}, { timeout: 150 });
+          } catch {
+            fv = null;
+          }
+        }
       }
     }
 
@@ -667,8 +731,26 @@ async function inspectUrlPreview(rawUrl: string): Promise<{
     }
 
     if (!fv) {
+      const qiMatch = html.match(/qualityItems_\d+\s*=\s*(\[[\s\S]*?\]);/);
+      if (qiMatch?.[1]) {
+        try {
+          const items = JSON.parse(qiMatch[1]) as any[];
+          fv = {
+            mediaDefinitions: items.map((q) => ({
+              format: String(q.url || '').includes('.m3u8') ? 'hls' : 'mp4',
+              videoUrl: q.url,
+              quality: String(q.text || '').replace(/\D+/g, '') || '0',
+            })),
+          };
+        } catch {
+          fv = null;
+        }
+      }
+    }
+
+    if (!fv) {
       throw new Error(
-        'No encontramos el reproductor de video en este enlace. Asegúrate de copiar la URL directa del video.'
+        'No encontramos el reproductor de video en este enlace o la región del servidor bloqueó el contenido.'
       );
     }
 

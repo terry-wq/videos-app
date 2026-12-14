@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import mimetypes
+import re
 import socket
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import quote, urljoin, urlparse
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -133,6 +134,87 @@ async def proxy_preview_media(url: str = Query(..., max_length=2000)) -> Streami
             "Cache-Control": "public, max-age=600",
             "X-Content-Type-Options": "nosniff",
         },
+    )
+
+
+@router.get(
+    "/hls-proxy",
+    summary="Proxy seguro para reproducir vistas previas HLS (.m3u8) en el navegador",
+)
+async def proxy_hls_stream(
+    url: str = Query(..., max_length=2500),
+    ref: str | None = Query(default=None, max_length=1000),
+) -> Response:
+    """Reescribe playlists M3U8 y retransmite segmentos con protección SSRF."""
+    try:
+        safe_url = await run_in_threadpool(_assert_safe_remote_url, url)
+        safe_ref = await run_in_threadpool(_assert_safe_remote_url, ref) if ref else None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    def _fetch_hls() -> tuple[bytes, str, str]:
+        headers: dict[str, str] = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            )
+        }
+        if safe_ref:
+            parsed_ref = urlparse(safe_ref)
+            origin = f"{parsed_ref.scheme}://{parsed_ref.netloc}"
+            headers["Referer"] = f"{origin}/"
+            headers["Origin"] = origin
+
+        req = urllib.request.Request(safe_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+            ctype = (resp.headers.get("Content-Type") or "application/octet-stream").split(";")[0].strip().lower()
+            final_url = resp.geturl() or safe_url
+            raw = resp.read(35 * 1024 * 1024 + 1)
+            if len(raw) > 35 * 1024 * 1024:
+                raise ValueError("Segmento demasiado grande.")
+            return raw, ctype, final_url
+
+    try:
+        body, content_type, final_url = await run_in_threadpool(_fetch_hls)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="No se pudo cargar el flujo HLS remoto.",
+        ) from exc
+
+    is_playlist = "mpegurl" in content_type or urlparse(safe_url).path.lower().endswith(".m3u8")
+    if is_playlist:
+        text = body.decode("utf-8", errors="replace")
+        ref_param = f"&ref={quote(safe_ref, safe='')}" if safe_ref else ""
+
+        def _wrap(target: str) -> str:
+            abs_url = urljoin(final_url, target)
+            return f"/api/hls-proxy?url={quote(abs_url, safe='')}{ref_param}"
+
+        rewritten_lines: list[str] = []
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                rewritten_lines.append(line)
+            elif stripped.startswith("#"):
+                rewritten_lines.append(
+                    re.sub(r'URI="([^"]+)"', lambda m: f'URI="{_wrap(m.group(1))}"', line, flags=re.IGNORECASE)
+                )
+            else:
+                rewritten_lines.append(_wrap(stripped))
+
+        return Response(
+            content="\n".join(rewritten_lines),
+            media_type="application/vnd.apple.mpegurl",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    return Response(
+        content=body,
+        media_type=content_type or "video/mp2t",
+        headers={"Cache-Control": "public, max-age=120", "X-Content-Type-Options": "nosniff"},
     )
 
 

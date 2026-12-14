@@ -15,8 +15,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import quote, urlparse
+import urllib.request
 
 from starlette.concurrency import run_in_threadpool
 
@@ -391,6 +392,175 @@ _BROWSER_UA = (
 )
 
 
+_PORNHUB_AGE_COOKIES = (
+    "accessAgeDisclaimerPH=1; accessAgeDisclaimerUK=1; accessPH=1; "
+    "age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1"
+)
+
+
+def _extract_balanced_json(text: str, start_idx: int) -> str | None:
+    """Extrae un objeto JSON balanceado desde el primer '{' respetando cadenas."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for idx in range(start_idx, len(text)):
+        ch = text[idx]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_idx : idx + 1]
+    return None
+
+
+def _extract_pornhub_direct(url_str: str) -> dict[str, Any]:
+    """Extractor directo de respaldo para Pornhub (flashvars, mediaDefinitions y get_media)."""
+    parsed = urlparse(url_str)
+    origin = f"{parsed.scheme or 'https'}://{parsed.netloc}"
+    req = urllib.request.Request(
+        url_str,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9,es;q=0.8",
+            "Cookie": _PORNHUB_AGE_COOKIES,
+            "Referer": f"{origin}/",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
+        effective_url = resp.geturl() or url_str
+        html = resp.read(2_500_000).decode("utf-8", errors="replace")
+
+    if urlparse(effective_url).path == "/" and "mediaDefinitions" not in html:
+        raise ValueError("La región actual de red restringe el acceso directo a este video de Pornhub.")
+
+    fv: dict[str, Any] | None = None
+    fv_match = re.search(r"(?:var|window\.)?\s*flashvars_\d+\s*=\s*\{", html)
+    if fv_match:
+        brace_idx = html.find("{", fv_match.start())
+        raw_obj = _extract_balanced_json(html, brace_idx) if brace_idx >= 0 else None
+        if raw_obj:
+            try:
+                fv = json.loads(raw_obj)
+            except Exception:
+                fv = None
+
+    if fv is None:
+        m_idx = html.find('"mediaDefinitions"')
+        if m_idx != -1:
+            arr_start = html.find("[", m_idx)
+            arr_end = html.find("];", arr_start) if arr_start >= 0 else -1
+            if arr_start >= 0 and arr_end > arr_start:
+                try:
+                    fv = {"mediaDefinitions": json.loads(html[arr_start : arr_end + 1])}
+                except Exception:
+                    fv = None
+
+    if not fv:
+        raise ValueError("No se encontraron definiciones de reproducción en la página.")
+
+    def _is_true(val: Any) -> bool:
+        return val in (True, "true", 1, "1")
+
+    if _is_true(fv.get("video_unavailable")) or _is_true(fv.get("video_unavailable_country")):
+        raise ValueError("Este video está restringido por región o fue eliminado.")
+
+    media_defs = fv.get("mediaDefinitions") or []
+    hls_variants: list[tuple[int, str]] = []
+    mp4_variants: list[tuple[int, str]] = []
+    remote_endpoints: list[str] = []
+
+    for item in media_defs:
+        if not isinstance(item, dict):
+            continue
+        raw_vurl = str(item.get("videoUrl") or "").strip()
+        if raw_vurl.startswith("//"):
+            raw_vurl = f"https:{raw_vurl}"
+        if not raw_vurl.startswith("http"):
+            continue
+        q_raw = item.get("quality")
+        if isinstance(q_raw, list) and q_raw:
+            q_raw = q_raw[0]
+        try:
+            q_num = int(str(q_raw or 0))
+        except ValueError:
+            q_num = 0
+        fmt = str(item.get("format") or "").lower()
+        if fmt == "hls":
+            hls_variants.append((q_num, raw_vurl))
+        elif fmt == "mp4" and not item.get("remote"):
+            mp4_variants.append((q_num, raw_vurl))
+        elif fmt == "mp4" and item.get("remote"):
+            remote_endpoints.append(raw_vurl)
+
+    if not hls_variants and not mp4_variants and remote_endpoints:
+        for endpoint in remote_endpoints:
+            try:
+                gm_req = urllib.request.Request(
+                    endpoint,
+                    headers={
+                        "User-Agent": _BROWSER_UA,
+                        "Accept": "application/json, text/plain, */*",
+                        "Cookie": _PORNHUB_AGE_COOKIES,
+                        "Referer": effective_url,
+                    },
+                )
+                with urllib.request.urlopen(gm_req, timeout=10) as gm_resp:  # noqa: S310
+                    if "json" in (gm_resp.headers.get("Content-Type") or "").lower():
+                        gm_items = json.loads(gm_resp.read(500_000).decode("utf-8", errors="replace"))
+                        if isinstance(gm_items, list):
+                            for entry in gm_items:
+                                if not isinstance(entry, dict):
+                                    continue
+                                u = str(entry.get("videoUrl") or "").strip()
+                                if u.startswith("//"):
+                                    u = f"https:{u}"
+                                if u.startswith("http"):
+                                    try:
+                                        q = int(str(entry.get("quality") or 0))
+                                    except ValueError:
+                                        q = 0
+                                    if entry.get("format") == "hls" or ".m3u8" in u:
+                                        hls_variants.append((q, u))
+                                    else:
+                                        mp4_variants.append((q, u))
+            except Exception:
+                continue
+
+    hls_variants.sort(key=lambda x: x[0], reverse=True)
+    mp4_variants.sort(key=lambda x: x[0], reverse=True)
+    if not hls_variants and not mp4_variants:
+        raise ValueError("No se encontraron flujos públicos reproducibles.")
+
+    title = str(fv.get("video_title") or "Video de Pornhub").strip()
+    duration = fv.get("video_duration")
+    raw_thumb = str(fv.get("image_url") or "").strip()
+    if raw_thumb.startswith("//"):
+        raw_thumb = f"https:{raw_thumb}"
+    referer = f"{urlparse(effective_url).scheme}://{urlparse(effective_url).netloc}/"
+
+    return {
+        "effective_url": effective_url,
+        "title": title,
+        "duration": int(duration) if isinstance(duration, (int, float)) else None,
+        "thumb": raw_thumb or None,
+        "referer": referer,
+        "hls_variants": hls_variants,
+        "mp4_variants": mp4_variants,
+    }
+
+
 def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None:
     """Agrega cabeceras estándar de navegador y cookies públicas de consentimiento si aplican."""
     cmd.extend(
@@ -407,7 +577,7 @@ def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None
         cmd.extend(
             [
                 "--add-header",
-                "Cookie:accessAgeDisclaimerPH=1; age_verified=1; platform=pc; cookieConsent=1; cookiesBanner=1",
+                f"Cookie:{_PORNHUB_AGE_COOKIES}",
                 "--add-header",
                 f"Referer:{origin}",
             ]
@@ -857,9 +1027,56 @@ class MediaDownloaderService:
             except Exception:
                 pass
 
+        # Respaldo directo para Pornhub si yt-dlp falla por cambios recientes del reproductor
+        host_lower = (urlparse(url_str).hostname or "").lower()
+        if "pornhub." in host_lower:
+            try:
+                ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
+                thumb_url = _build_proxy_url(ph_info.get("thumb"))
+                hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
+                mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
+                preview_stream: str | None = None
+                if mp4_list:
+                    preview_stream = _build_proxy_url(mp4_list[0][1])
+                elif hls_list:
+                    preview_hls = next((u for q, u in hls_list if q == 480), None) or next(
+                        (u for q, u in hls_list if q == 720), hls_list[-1][1]
+                    )
+                    preview_stream = (
+                        f"/api/hls-proxy?url={quote(preview_hls, safe='')}"
+                        f"&ref={quote(ph_info['referer'], safe='')}"
+                    )
+                self.record_log(
+                    level=LogLevel.INFO,
+                    action="Vista previa validada",
+                    message=f"Se validó «{ph_info['title'][:80]}» desde Pornhub.",
+                    url=ph_info["effective_url"],
+                )
+                return PreviewResponse(
+                    url=ph_info["effective_url"],
+                    platform="Pornhub",
+                    title=ph_info["title"],
+                    uploader="Pornhub",
+                    duration_seconds=ph_info["duration"],
+                    suggested_mode=DownloadMode.VIDEO,
+                    thumbnail_url=thumb_url,
+                    preview_video_url=preview_stream,
+                    items_count=1,
+                    items=[
+                        PreviewMediaItem(
+                            title=ph_info["title"],
+                            media_type="video",
+                            thumbnail_url=thumb_url,
+                            preview_stream_url=preview_stream,
+                        )
+                    ],
+                )
+            except Exception as ph_exc:
+                stderr = f"{stderr}\n{ph_exc}"
+
         # Respaldo automático de vista previa para galerías e imágenes con gallery-dl
         cookie_warning = detect_cookie_lock_warning(stderr, request.browser)
-        if cookie_warning is None:
+        if cookie_warning is None and not any(t in host_lower for t in _VIDEO_ONLY_HOSTS):
             gal_cmd: list[str] = [
                 sys.executable,
                 "-m",
@@ -1101,7 +1318,61 @@ class MediaDownloaderService:
         else:
             outcome = await self._yt_dlp.execute(url_str, job_dir, request, _progress_cb)
             preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
-            if (not outcome.success and outcome.should_fallback) or (
+            host_lower = (urlparse(url_str).hostname or "").lower()
+
+            if (not outcome.success or not preliminary_files) and "pornhub." in host_lower and shutil.which("ffmpeg"):
+                try:
+                    _progress_cb(15.0, "Aplicando extractor directo de respaldo...")
+                    ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
+                    hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
+                    mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
+                    target_q = 9999 if request.quality == QualityOption.BEST else int(request.quality.value)
+                    chosen_url: str | None = None
+                    if mp4_list:
+                        chosen_url = next((u for q, u in mp4_list if q <= target_q), mp4_list[-1][1])
+                    elif hls_list:
+                        chosen_url = next((u for q, u in hls_list if q <= target_q), hls_list[-1][1])
+
+                    if chosen_url:
+                        is_audio = request.mode == DownloadMode.AUDIO
+                        ext = ".mp3" if is_audio else ".mp4"
+                        out_name = sanitize_filename(f"{ph_info['title']}{ext}", fallback_stem="video")
+                        out_path = job_dir / out_name
+                        ref_origin = ph_info["referer"].rstrip("/")
+                        header_str = f"Referer: {ref_origin}/\r\nOrigin: {ref_origin}\r\n"
+                        ff_cmd = [
+                            "ffmpeg",
+                            "-y",
+                            "-reconnect",
+                            "1",
+                            "-reconnect_streamed",
+                            "1",
+                            "-reconnect_delay_max",
+                            "3",
+                            "-user_agent",
+                            _BROWSER_UA,
+                            "-headers",
+                            header_str,
+                            "-i",
+                            chosen_url,
+                        ]
+                        if is_audio:
+                            ff_cmd.extend(["-vn", "-c:a", "libmp3lame", "-q:a", "2", str(out_path)])
+                        else:
+                            ff_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_path)])
+
+                        _progress_cb(30.0, "Descargando flujo directo...")
+                        ff_rc, ff_log = await run_in_threadpool(_run_subprocess_streaming, ff_cmd, None)
+                        if ff_rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
+                            outcome = StrategyOutcome(success=True, used_gallery_engine=False, stdout_log=ff_log)
+                except Exception as ph_dl_exc:
+                    outcome = StrategyOutcome(
+                        success=False,
+                        used_gallery_engine=False,
+                        stderr_log=f"{outcome.stderr_log}\n{ph_dl_exc}",
+                        error_info=translate_error_for_human(str(ph_dl_exc), request.browser),
+                    )
+            elif (not outcome.success and outcome.should_fallback) or (
                 outcome.success and not preliminary_files
             ):
                 self._update_job(
