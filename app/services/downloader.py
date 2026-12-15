@@ -96,6 +96,8 @@ def detect_platform_name(url: str) -> str:
         return "X (Twitter)"
     if "instagram.com" in host:
         return "Instagram"
+    if "facebook.com" in host or "fb.watch" in host or "fb.com" in host:
+        return "Facebook"
     if "tiktok.com" in host:
         return "TikTok"
     if "reddit.com" in host or "redd.it" in host:
@@ -104,6 +106,8 @@ def detect_platform_name(url: str) -> str:
         return "Twitch"
     if "vimeo.com" in host:
         return "Vimeo"
+    if "pornhub." in host:
+        return "Pornhub"
     return host.replace("www.", "") or "Web"
 
 

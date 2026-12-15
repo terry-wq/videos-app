@@ -6,7 +6,9 @@ import asyncio
 import ipaddress
 import mimetypes
 import re
+import shutil
 import socket
+import subprocess
 import urllib.request
 from urllib.parse import quote, urljoin, urlparse
 
@@ -215,6 +217,85 @@ async def proxy_hls_stream(
         content=body,
         media_type=content_type or "video/mp2t",
         headers={"Cache-Control": "public, max-age=120", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get(
+    "/hls-preview",
+    summary="Respaldo MP4 en tiempo real para flujos HLS en navegadores sin MSE",
+)
+async def proxy_hls_mp4_fallback(
+    url: str = Query(..., max_length=2500),
+    ref: str | None = Query(default=None, max_length=1000),
+) -> StreamingResponse:
+    """Remuxa un flujo HLS a MP4 fragmentado para reproducir en cualquier navegador."""
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="ffmpeg no está disponible en el sistema.",
+        )
+    try:
+        safe_url = await run_in_threadpool(_assert_safe_remote_url, url)
+        safe_ref = await run_in_threadpool(_assert_safe_remote_url, ref) if ref else None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    header_lines = ""
+    if safe_ref:
+        parsed_ref = urlparse(safe_ref)
+        origin = f"{parsed_ref.scheme}://{parsed_ref.netloc}"
+        header_lines = f"Referer: {origin}/\r\nOrigin: {origin}\r\n"
+
+    ff_cmd = [
+        "ffmpeg",
+        "-loglevel",
+        "error",
+        "-reconnect",
+        "1",
+        "-reconnect_streamed",
+        "1",
+        "-reconnect_delay_max",
+        "2",
+        "-user_agent",
+        (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        *(["-headers", header_lines] if header_lines else []),
+        "-i",
+        safe_url,
+        "-t",
+        "180",
+        "-c",
+        "copy",
+        "-f",
+        "mp4",
+        "-movflags",
+        "frag_keyframe+empty_moov+default_base_moof",
+        "pipe:1",
+    ]
+    proc = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=False)
+
+    def _stream_chunks():
+        try:
+            if proc.stdout is not None:
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            if proc.stdout is not None:
+                proc.stdout.close()
+
+    return StreamingResponse(
+        _stream_chunks(),
+        media_type="video/mp4",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

@@ -153,9 +153,19 @@ function detectPlatform(rawUrl: string): string {
   const lower = extractCleanUrl(rawUrl).toLowerCase();
   if (!lower) return 'Videos, audios e imágenes';
   if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'YouTube';
-  if (lower.includes('twitter.com') || lower.includes('x.com')) return 'X (Twitter)';
-  if (lower.includes('instagram.com')) return 'Instagram';
-  if (lower.includes('facebook.com') || lower.includes('fb.watch')) return 'Facebook';
+  if (
+    lower.includes('twitter.com') ||
+    lower.includes('x.com') ||
+    lower.includes('fxtwitter.com') ||
+    lower.includes('vxtwitter.com') ||
+    lower.includes('fixupx.com')
+  ) {
+    return 'X (Twitter)';
+  }
+  if (lower.includes('instagram.com') || lower.includes('ddinstagram.com')) return 'Instagram';
+  if (lower.includes('facebook.com') || lower.includes('fb.watch') || lower.includes('fb.com')) {
+    return 'Facebook';
+  }
   if (lower.includes('tiktok.com')) return 'TikTok';
   if (lower.includes('reddit.com') || lower.includes('redd.it')) return 'Reddit';
   if (lower.includes('twitch.tv')) return 'Twitch';
@@ -173,37 +183,103 @@ function HlsVideoPlayer({
   className?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setFailed(false);
     const video = videoRef.current;
     if (!video || !src) return;
 
     const isHls = src.includes('/api/hls-proxy') || /\.m3u8(\?|$)/i.test(src);
     if (!isHls) {
+      video.preload = 'metadata';
       video.src = src;
-      return;
+      const handleDirectErr = () => setFailed(true);
+      video.addEventListener('error', handleDirectErr);
+      return () => {
+        video.removeEventListener('error', handleDirectErr);
+      };
     }
+
+    const mp4FallbackUrl = src.replace('/api/hls-proxy?', '/api/hls-preview?');
+    let fallbackActive = false;
+    let hlsInstance: Hls | null = null;
+    let mediaRecoverAttempts = 0;
+    let networkRecoverAttempts = 0;
+
+    const activateMp4Fallback = () => {
+      if (fallbackActive) return;
+      fallbackActive = true;
+      if (hlsInstance) {
+        hlsInstance.destroy();
+        hlsInstance = null;
+      }
+      video.preload = 'auto';
+      video.src = mp4FallbackUrl;
+      video.load();
+    };
+
+    const onVideoError = () => {
+      if (!fallbackActive) {
+        activateMp4Fallback();
+      } else {
+        setFailed(true);
+      }
+    };
+    video.addEventListener('error', onVideoError);
 
     if (Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
+        maxBufferLength: 30,
+        backBufferLength: 30,
       });
+      hlsInstance = hls;
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverAttempts < 1) {
+          networkRecoverAttempts += 1;
+          hls.startLoad();
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoverAttempts < 1) {
+          mediaRecoverAttempts += 1;
+          hls.recoverMediaError();
+          return;
+        }
+        activateMp4Fallback();
+      });
+
       hls.loadSource(src);
       hls.attachMedia(video);
+
       return () => {
-        hls.destroy();
+        video.removeEventListener('error', onVideoError);
+        if (hlsInstance) {
+          hlsInstance.destroy();
+          hlsInstance = null;
+        }
       };
     }
 
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = src;
-      return;
+      return () => {
+        video.removeEventListener('error', onVideoError);
+      };
     }
 
-    // Respaldo universal para navegadores sin MSE ni HLS nativo
-    video.src = src.replace('/api/hls-proxy?', '/api/hls-preview?');
+    activateMp4Fallback();
+    return () => {
+      video.removeEventListener('error', onVideoError);
+    };
   }, [src]);
+
+  if (failed && poster) {
+    return <img src={poster} alt="Miniatura de vista previa" className="h-full w-full object-cover" />;
+  }
 
   return (
     <video
@@ -211,7 +287,7 @@ function HlsVideoPlayer({
       poster={poster}
       controls
       playsInline
-      preload="metadata"
+      preload="auto"
       className={className}
     />
   );
@@ -738,6 +814,7 @@ export default function App() {
                         <div className="relative aspect-video w-full md:w-64 shrink-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900 flex items-center justify-center">
                           {previewData.preview_video_url ? (
                             <HlsVideoPlayer
+                              key={previewData.preview_video_url}
                               src={previewData.preview_video_url}
                               poster={previewData.thumbnail_url || undefined}
                               className="h-full w-full object-contain bg-black"

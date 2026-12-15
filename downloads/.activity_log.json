@@ -1,5 +1,309 @@
 [
   {
+    "log_id": "a385d728-2",
+    "timestamp": "2026-12-15T20:31:56.633Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "83cde5de-9",
+    "timestamp": "2026-12-15T20:31:55.908Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Descarga de YouTube» de la biblioteca.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "c3222450-5",
+    "timestamp": "2026-12-15T20:31:25.781Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "b3b235b6-7",
+    "timestamp": "2026-12-15T20:30:59.683Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Descarga de YouTube» de la biblioteca.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "1090118b-6",
+    "timestamp": "2026-12-15T20:30:14.558Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "d3db124a-f",
+    "timestamp": "2026-12-15T20:30:14.554Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Sunsets don't get much better than this one over @GrandTetonNPS. #nature #sunset» de la biblioteca.",
+    "url": "https://x.com/Interior/status/463440424141459456",
+    "error_info": null
+  },
+  {
+    "log_id": "a3658a02-0",
+    "timestamp": "2026-12-15T20:30:13.930Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de X (Twitter).",
+    "url": "https://x.com/Interior/status/463440424141459456",
+    "error_info": null
+  },
+  {
+    "log_id": "6db5ec02-c",
+    "timestamp": "2026-12-15T20:30:13.547Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde X (Twitter).",
+    "url": "https://x.com/Interior/status/463440424141459456",
+    "error_info": null
+  },
+  {
+    "log_id": "3d8c9e60-1",
+    "timestamp": "2026-12-15T20:30:13.544Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Let’s set a world record together and get the most liked post on Instagram. Beating the current world record held by Kylie Jenner (18 million)! We got» de la biblioteca.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "38a36fb1-b",
+    "timestamp": "2026-12-15T20:30:13.355Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "04ef4dc6-e",
+    "timestamp": "2026-12-15T20:30:12.533Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "e6d6f677-d",
+    "timestamp": "2026-12-15T20:30:12.529Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «2.8M views · 1.3K reactions | How to share with just friends.» de la biblioteca.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "a0840ccf-8",
+    "timestamp": "2026-12-15T20:30:11.996Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de Facebook.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "db78a16e-6",
+    "timestamp": "2026-12-15T20:30:10.520Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde Facebook.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "25b29cf8-c",
+    "timestamp": "2026-12-15T20:30:10.515Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Scramble up ur name & I’ll try to guess it😍❤️ #foryoupage #PetsOfTikTok #aesthetic» de la biblioteca.",
+    "url": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    "error_info": null
+  },
+  {
+    "log_id": "95448cc8-4",
+    "timestamp": "2026-12-15T20:30:09.809Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de TikTok.",
+    "url": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    "error_info": null
+  },
+  {
+    "log_id": "55166b9a-b",
+    "timestamp": "2026-12-15T20:30:06.496Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde TikTok.",
+    "url": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    "error_info": null
+  },
+  {
+    "log_id": "fded764a-a",
+    "timestamp": "2026-12-15T20:30:06.210Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Do what ever you want with these, I'm busy playing» en Reddit.",
+    "url": "https://www.reddit.com/comments/t8p4x/",
+    "error_info": null
+  },
+  {
+    "log_id": "83ff8e1c-0",
+    "timestamp": "2026-12-15T20:30:05.615Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Sunsets don't get much better than this one over @GrandTetonNPS. #nature #sunset» en X (Twitter).",
+    "url": "https://x.com/Interior/status/463440424141459456",
+    "error_info": null
+  },
+  {
+    "log_id": "49faf170-d",
+    "timestamp": "2026-12-15T20:30:04.213Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Let’s set a world record together and get the most liked post on Instagram. Beat» en Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "fab012c4-0",
+    "timestamp": "2026-12-15T20:30:03.252Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «2.8M views · 1.3K reactions | How to share with just friends.» en Facebook.",
+    "url": "https://www.facebook.com/facebook/videos/10153231379946729/",
+    "error_info": null
+  },
+  {
+    "log_id": "65020a06-d",
+    "timestamp": "2026-12-15T20:30:01.814Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Scramble up ur name & I’ll try to guess it😍❤️ #foryoupage #PetsOfTikTok #aesthe» en TikTok.",
+    "url": "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+    "error_info": null
+  },
+  {
+    "log_id": "617a890a-8",
+    "timestamp": "2026-12-15T20:29:58.599Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "b99a3cf5-1",
+    "timestamp": "2026-12-15T20:29:58.023Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "0f8eb97d-0",
+    "timestamp": "2026-12-15T20:23:34.876Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "50c71dbe-8",
+    "timestamp": "2026-12-15T20:23:26.668Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "bdb09137-d",
+    "timestamp": "2026-12-15T20:22:37.422Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "No pudimos detectar video ni miniaturas públicas en este enlace. Prueba usar sesión del navegador si la publicación es privada.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "7f974f81-d",
+    "timestamp": "2026-12-15T20:22:36.053Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://www.instagram.com/p/C_123456789/",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "No pudimos detectar video ni miniaturas públicas en este enlace. Prueba usar sesión del navegador si la publicación es privada.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "1e15be82-a",
+    "timestamp": "2026-12-15T20:22:35.642Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Video de TikTok» en TikTok.",
+    "url": "https://www.tiktok.com/@tiktok/video/7106594312292453675",
+    "error_info": null
+  },
+  {
+    "log_id": "f5cfa663-f",
+    "timestamp": "2026-12-15T20:22:35.450Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://www.reddit.com/r/pics/comments/1b9l1u7/",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "La plataforma impidió consultar este enlace sin una sesión iniciada.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "7a4fd270-4",
+    "timestamp": "2026-12-15T20:22:35.325Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://x.com/SpaceX/status/1845442653780332971",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "La publicación no existe o fue eliminada (no encontrada).",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "44ffe53a-b",
+    "timestamp": "2026-12-15T20:22:33.712Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
     "log_id": "2828381a-9",
     "timestamp": "2026-12-14T23:29:09.121Z",
     "level": "info",

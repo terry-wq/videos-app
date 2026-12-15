@@ -9,13 +9,17 @@
     "mode": "video",
     "browser": "none",
     "quality": "480",
-    "status": "running",
+    "status": "failed",
     "progress_percent": 95,
-    "status_message": "Procesando video (95%)...",
+    "status_message": "Interrumpido al reiniciar",
     "created_at": "2026-12-14T23:04:28.076Z",
     "completed_at": null,
     "files": [],
-    "error_info": null,
+    "error_info": {
+      "summary": "La descarga no alcanzó a completarse",
+      "explanation": "El servicio se reinició antes de terminar la transferencia.",
+      "suggestion": "Vuelve a iniciar la descarga cuando lo necesites."
+    },
     "cookie_warning": null
   },
   {

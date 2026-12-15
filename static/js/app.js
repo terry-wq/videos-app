@@ -151,19 +151,60 @@
   }
 
   /**
+   * @param {string} rawInput
+   * @returns {string}
+   */
+  function extractCleanUrl(rawInput) {
+    const trimmed = String(rawInput || "").trim();
+    if (!trimmed) return "";
+    const iframeMatch = trimmed.match(/src=["'](https?:\/\/[^"']+)["']/i);
+    if (iframeMatch && iframeMatch[1]) return iframeMatch[1].trim();
+    const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
+    if (urlMatch && urlMatch[0]) return urlMatch[0].replace(/[),.;]+$/, "");
+    if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/|\?|$)/i.test(trimmed)) return `https://${trimmed}`;
+    return trimmed;
+  }
+
+  /**
    * @param {string} rawUrl
    * @returns {string}
    */
   function detectPlatform(rawUrl) {
-    const lower = rawUrl.toLowerCase();
+    const lower = extractCleanUrl(rawUrl).toLowerCase();
     if (!lower.trim()) return "Videos, audios e imágenes";
     if (lower.includes("youtube.com") || lower.includes("youtu.be")) return "YouTube";
-    if (lower.includes("twitter.com") || lower.includes("x.com")) return "X (Twitter)";
-    if (lower.includes("instagram.com")) return "Instagram";
+    if (
+      lower.includes("twitter.com") ||
+      lower.includes("x.com") ||
+      lower.includes("fxtwitter.com") ||
+      lower.includes("vxtwitter.com") ||
+      lower.includes("fixupx.com")
+    ) {
+      return "X (Twitter)";
+    }
+    if (lower.includes("instagram.com") || lower.includes("ddinstagram.com")) return "Instagram";
+    if (lower.includes("facebook.com") || lower.includes("fb.watch") || lower.includes("fb.com")) {
+      return "Facebook";
+    }
     if (lower.includes("tiktok.com")) return "TikTok";
     if (lower.includes("reddit.com") || lower.includes("redd.it")) return "Reddit";
     if (lower.includes("twitch.tv")) return "Twitch";
+    if (lower.includes("pornhub.")) return "Pornhub";
     return "Enlace web";
+  }
+
+  /** @type {any} */
+  let previewHlsInstance = null;
+
+  function destroyPreviewHls() {
+    if (previewHlsInstance) {
+      try {
+        previewHlsInstance.destroy();
+      } catch {
+        // Ignorar
+      }
+      previewHlsInstance = null;
+    }
   }
 
   /**
@@ -309,15 +350,40 @@
               : "video"
           }.`;
 
+    destroyPreviewHls();
     els.previewThumbImg.classList.add("hidden");
     els.previewVideoEl.classList.add("hidden");
     els.previewVideoEl.removeAttribute("src");
+    els.previewVideoEl.removeAttribute("poster");
     els.previewFallbackLabel.classList.add("hidden");
 
     if (preview.preview_video_url && preview.preview_video_url.startsWith("/api/")) {
-      els.previewVideoEl.src = preview.preview_video_url;
+      const videoUrl = preview.preview_video_url;
       if (preview.thumbnail_url && preview.thumbnail_url.startsWith("/api/")) {
         els.previewVideoEl.poster = preview.thumbnail_url;
+      }
+      const isHls = videoUrl.includes("/api/hls-proxy") || /\.m3u8(\?|$)/i.test(videoUrl);
+      const mp4Fallback = videoUrl.replace("/api/hls-proxy?", "/api/hls-preview?");
+      // @ts-ignore Hls loaded globally via CDN
+      const HlsLib = window.Hls;
+      if (isHls && HlsLib && HlsLib.isSupported()) {
+        const hls = new HlsLib({ enableWorker: false, lowLatencyMode: false });
+        previewHlsInstance = hls;
+        hls.on(HlsLib.Events.ERROR, (/** @type {any} */ _ev, /** @type {any} */ data) => {
+          if (data && data.fatal) {
+            destroyPreviewHls();
+            els.previewVideoEl.preload = "auto";
+            els.previewVideoEl.src = mp4Fallback;
+            els.previewVideoEl.load();
+          }
+        });
+        hls.loadSource(videoUrl);
+        hls.attachMedia(els.previewVideoEl);
+      } else if (isHls && !els.previewVideoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        els.previewVideoEl.preload = "auto";
+        els.previewVideoEl.src = mp4Fallback;
+      } else {
+        els.previewVideoEl.src = videoUrl;
       }
       els.previewVideoEl.classList.remove("hidden");
     } else if (preview.thumbnail_url && preview.thumbnail_url.startsWith("/api/")) {
@@ -351,6 +417,7 @@
 
   function dismissPreview() {
     state.previewData = null;
+    destroyPreviewHls();
     els.previewVideoEl.pause();
     els.previewVideoEl.removeAttribute("src");
     els.previewCard.classList.add("hidden");
@@ -1041,11 +1108,15 @@
   }
 
   async function inspectPreview() {
-    const rawUrl = els.urlInput.value.trim();
+    const rawUrl = extractCleanUrl(els.urlInput.value);
     if (!rawUrl) {
       showToast("Pega primero el enlace que deseas validar.", "warning");
       els.urlInput.focus();
       return;
+    }
+    if (rawUrl !== els.urlInput.value) {
+      els.urlInput.value = rawUrl;
+      updateUrlFieldActions();
     }
 
     els.btnPreview.disabled = true;
@@ -1070,11 +1141,15 @@
   }
 
   async function submitDownload() {
-    const rawUrl = els.urlInput.value.trim();
+    const rawUrl = extractCleanUrl(els.urlInput.value);
     if (!rawUrl) {
       showToast("Introduce una URL válida antes de descargar.", "warning");
       els.urlInput.focus();
       return;
+    }
+    if (rawUrl !== els.urlInput.value) {
+      els.urlInput.value = rawUrl;
+      updateUrlFieldActions();
     }
 
     setSubmitting(true);
