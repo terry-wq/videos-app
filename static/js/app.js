@@ -71,6 +71,7 @@
     previewTitle: /** @type {HTMLElement} */ (document.getElementById("preview-title")),
     previewItemsSummary: /** @type {HTMLElement} */ (document.getElementById("preview-items-summary")),
     previewGalleryStrip: /** @type {HTMLElement} */ (document.getElementById("preview-gallery-strip")),
+    previewNotice: /** @type {HTMLElement} */ (document.getElementById("preview-notice")),
     btnConfirmPreview: /** @type {HTMLButtonElement} */ (document.getElementById("btn-confirm-preview-download")),
     btnDismissPreview: /** @type {HTMLButtonElement} */ (document.getElementById("btn-dismiss-preview")),
 
@@ -409,6 +410,14 @@
       els.previewGalleryStrip.classList.add("hidden");
     }
 
+    if (preview.notice) {
+      els.previewNotice.textContent = preview.notice;
+      els.previewNotice.classList.remove("hidden");
+    } else {
+      els.previewNotice.textContent = "";
+      els.previewNotice.classList.add("hidden");
+    }
+
     if (preview.suggested_mode) {
       state.mode = preview.suggested_mode;
       updateModeControls();
@@ -420,6 +429,8 @@
     destroyPreviewHls();
     els.previewVideoEl.pause();
     els.previewVideoEl.removeAttribute("src");
+    els.previewNotice.textContent = "";
+    els.previewNotice.classList.add("hidden");
     els.previewCard.classList.add("hidden");
   }
 

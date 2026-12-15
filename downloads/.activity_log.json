@@ -1,5 +1,299 @@
 [
   {
+    "log_id": "d3681a62-f",
+    "timestamp": "2026-12-15T20:58:52.179Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://x.com/SpaceX/status/1732450516724851181",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "No se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "928fb092-e",
+    "timestamp": "2026-12-15T20:58:42.193Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://www.instagram.com/reel/C0xYq5_v7cN/?igsh=MW9s...",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "Esta publicación de Instagram es privada, fue eliminada o requiere sesión iniciada para consultarla (en tu PC usa el servidor local con cookies del navegador).",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "fb5566f4-4",
+    "timestamp": "2026-12-15T20:58:33.294Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Punishing: Gray Raven x RIBOSE Lucia (Swimsuit Ver) figure» en Reddit.",
+    "url": "https://www.reddit.com/r/MadeMeSmile/comments/103940j/dog/",
+    "error_info": null
+  },
+  {
+    "log_id": "acb7d308-d",
+    "timestamp": "2026-12-15T20:58:33.056Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://x.com/jack/status/20",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "Esta publicación de X es solo texto y no contiene videos ni imágenes descargables.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "86bda63c-0",
+    "timestamp": "2026-12-15T20:58:32.944Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://x.com/NASA/status/1845842081082069349",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "No se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "1f728709-3",
+    "timestamp": "2026-12-15T20:58:16.843Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «how many frogs did you find? 🐸 check out tiktok’s #Minecraft community today! @» en TikTok.",
+    "url": "https://www.tiktok.com/@tiktok/video/7106594312292453675",
+    "error_info": null
+  },
+  {
+    "log_id": "09cb4b21-1",
+    "timestamp": "2026-12-15T20:58:13.781Z",
+    "level": "warning",
+    "action": "Vista previa fallida",
+    "message": "No pudimos cargar la vista previa",
+    "url": "https://x.com/NASA/status/1845871135873245542",
+    "error_info": {
+      "summary": "No pudimos cargar la vista previa",
+      "explanation": "No se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado.",
+      "suggestion": "Verifica que el enlace sea público y corresponda directamente a la publicación."
+    }
+  },
+  {
+    "log_id": "44cf8097-6",
+    "timestamp": "2026-12-15T20:58:03.914Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «2.8M views · 1.3K reactions | How to share with just friends.» de la biblioteca.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "1631fe07-8",
+    "timestamp": "2026-12-15T20:58:03.735Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de Facebook.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "a6f21b52-b",
+    "timestamp": "2026-12-15T20:58:02.304Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde Facebook.",
+    "url": "https://www.facebook.com/watch/?v=10153231379946729",
+    "error_info": null
+  },
+  {
+    "log_id": "2f955ebf-6",
+    "timestamp": "2026-12-15T20:58:02.196Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «2.8M views · 1.3K reactions | How to share with just friends.» en Facebook.",
+    "url": "https://www.facebook.com/facebook/videos/10153231379946729/",
+    "error_info": null
+  },
+  {
+    "log_id": "31960970-5",
+    "timestamp": "2026-12-15T20:58:00.992Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Descarga de Pornhub» de la biblioteca.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "72952da1-d",
+    "timestamp": "2026-12-15T20:57:32.876Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "97259b7a-8",
+    "timestamp": "2026-12-15T20:57:32.528Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Hot latina dirty talk» en Pornhub.",
+    "url": "https://www.pornhub.com/view_video.php?viewkey=6a2ad8df76eac",
+    "error_info": null
+  },
+  {
+    "log_id": "13ea6b64-d",
+    "timestamp": "2026-12-15T20:57:31.692Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "e811d9b9-8",
+    "timestamp": "2026-12-15T20:57:17.384Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Let’s set a world record together and get the most liked post on Instagram. Beating the current world record held by Kylie Jenner (18 million)! We got» de la biblioteca.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "b4999d1d-6",
+    "timestamp": "2026-12-15T20:57:16.957Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "44ab53b9-5",
+    "timestamp": "2026-12-15T20:57:15.774Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "de16ea1e-b",
+    "timestamp": "2026-12-15T20:57:15.768Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Let’s set a world record together and get the most liked post on Instagram. Beat» en Instagram.",
+    "url": "https://www.instagram.com/p/BsOGulcndj-/",
+    "error_info": null
+  },
+  {
+    "log_id": "6a6428e2-f",
+    "timestamp": "2026-12-15T20:57:13.817Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «CORTIS reacts to their Watch History (GREENGREEN) | Watch History» de la biblioteca.",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": null
+  },
+  {
+    "log_id": "1710478c-4",
+    "timestamp": "2026-12-15T20:57:13.539Z",
+    "level": "error",
+    "action": "Descarga no completada",
+    "message": "YouTube solicitó verificación antibot desde el servidor en la nube",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": {
+      "summary": "YouTube solicitó verificación antibot desde el servidor en la nube",
+      "explanation": "La IP de este servidor en la nube recibió un bloqueo temporal («Inicia sesión para confirmar que no eres un bot») en este video.",
+      "suggestion": "Ejecuta el servidor local FastAPI en tu propia PC con tu navegador seleccionado en «Sesión del navegador» para descargarlo sin restricciones."
+    }
+  },
+  {
+    "log_id": "c09fb2a3-3",
+    "timestamp": "2026-12-15T20:57:13.009Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": null
+  },
+  {
+    "log_id": "d45ada4e-d",
+    "timestamp": "2026-12-15T20:57:13.004Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «CORTIS reacts to their Watch History (GREENGREEN) | Watch History» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=tOOPydwQ5fI",
+    "error_info": null
+  },
+  {
+    "log_id": "ae5007e0-6",
+    "timestamp": "2026-12-15T20:57:12.515Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» de la biblioteca.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "2fa78680-6",
+    "timestamp": "2026-12-15T20:57:11.915Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "e364e9a5-1",
+    "timestamp": "2026-12-15T20:57:06.887Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "04cbc547-e",
+    "timestamp": "2026-12-15T20:57:06.883Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» de la biblioteca.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "29c135eb-a",
+    "timestamp": "2026-12-15T20:57:06.082Z",
+    "level": "success",
+    "action": "Descarga completada",
+    "message": "Se guardaron 1 archivo(s) de YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "e3262750-0",
+    "timestamp": "2026-12-15T20:56:58.830Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
+    "log_id": "4f3fe873-1",
+    "timestamp": "2026-12-15T20:56:58.690Z",
+    "level": "info",
+    "action": "Vista previa validada",
+    "message": "Se validó «Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)» en YouTube.",
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "error_info": null
+  },
+  {
     "log_id": "a385d728-2",
     "timestamp": "2026-12-15T20:31:56.633Z",
     "level": "info",

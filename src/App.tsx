@@ -51,6 +51,7 @@ interface PreviewData {
   suggested_mode: DownloadMode;
   thumbnail_url?: string | null;
   preview_video_url?: string | null;
+  notice?: string | null;
   items_count: number;
   items: PreviewMediaItem[];
 }
@@ -859,6 +860,11 @@ export default function App() {
                                 ? `Se detectaron ${previewData.items_count} archivos multimedia en esta publicación.`
                                 : 'Contenido validado y listo para guardar o reproducir.'}
                             </p>
+                            {previewData.notice && (
+                              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-200 leading-relaxed">
+                                {previewData.notice}
+                              </p>
+                            )}
                           </div>
 
                           {previewData.items.length > 1 && (

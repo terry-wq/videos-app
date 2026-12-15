@@ -589,9 +589,9 @@ def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None
 
 
 class YtDlpStrategy(DownloaderStrategy):
-    """Estrategia principal de video y audio."""
+    """Estrategia principal de video y audio con configuración independiente por plataforma."""
 
-    def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+    def _build_base_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
         ffmpeg_available = shutil.which("ffmpeg") is not None
         output_template = "%(title).100B [%(id)s].%(ext)s"
 
@@ -640,6 +640,49 @@ class YtDlpStrategy(DownloaderStrategy):
         if request.browser != BrowserType.NONE:
             cmd.extend(["--cookies-from-browser", request.browser.value])
 
+        return cmd
+
+    def _build_youtube_command(
+        self, url: str, target_dir: Path, request: DownloadRequest, *, use_client_args: bool = True
+    ) -> list[str]:
+        """Construye el comando específico para YouTube priorizando H.264/AAC y clientes resilientes."""
+        cmd = self._build_base_command(url, target_dir, request)
+        if request.mode != DownloadMode.AUDIO and shutil.which("ffmpeg") is not None:
+            cmd.extend(["-S", "vcodec:h264,res,acodec:m4a"])
+        if use_client_args:
+            cmd.extend(["--extractor-args", "youtube:player_client=android_vr,tv,web"])
+        cmd.extend(["--", url])
+        return cmd
+
+    def _build_instagram_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando específico para Instagram con pausa anti-límite."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--sleep-requests", "1", "--", url])
+        return cmd
+
+    def _build_facebook_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando de Facebook manteniendo intacto su comportamiento original."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--", url])
+        return cmd
+
+    def _build_pornhub_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando de Pornhub manteniendo intacto su comportamiento original."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--", url])
+        return cmd
+
+    def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        platform = detect_platform_name(url)
+        if platform == "YouTube":
+            return self._build_youtube_command(url, target_dir, request)
+        if platform == "Instagram":
+            return self._build_instagram_command(url, target_dir, request)
+        if platform == "Facebook":
+            return self._build_facebook_command(url, target_dir, request)
+        if platform == "Pornhub":
+            return self._build_pornhub_command(url, target_dir, request)
+        cmd = self._build_base_command(url, target_dir, request)
         cmd.extend(["--", url])
         return cmd
 
@@ -664,6 +707,21 @@ class YtDlpStrategy(DownloaderStrategy):
         return_code, combined_log = await run_in_threadpool(
             _run_subprocess_streaming, cmd, _handle_line
         )
+
+        # Reintento limpio para YouTube si player_client explícito no devolvió formatos
+        if (
+            return_code != 0
+            and detect_platform_name(url) == "YouTube"
+            and detect_cookie_lock_warning(combined_log, request.browser) is None
+            and "requested format is not available" in combined_log.lower()
+        ):
+            on_progress(12.0, "Reintentando YouTube con selector automático...")
+            fallback_cmd = self._build_youtube_command(
+                url, target_dir, request, use_client_args=False
+            )
+            return_code, combined_log = await run_in_threadpool(
+                _run_subprocess_streaming, fallback_cmd, _handle_line
+            )
 
         cookie_warning = detect_cookie_lock_warning(combined_log, request.browser)
         if return_code == 0:
@@ -946,11 +1004,70 @@ class MediaDownloaderService:
         )
         return snapshot
 
-    async def inspect_preview(self, request: PreviewRequest) -> PreviewResponse:
-        """Obtiene metadatos y miniaturas en tiempo real sin descargar archivos al disco."""
-        url_str = str(request.url)
-        platform = detect_platform_name(url_str)
+    def _build_ytdlp_preview_response(
+        self, url_str: str, platform: str, info: dict[str, Any]
+    ) -> PreviewResponse:
+        title = str(info.get("title") or "Contenido multimedia")
+        uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
+        duration = info.get("duration")
+        thumb = _build_proxy_url(info.get("thumbnail"))
+        direct_video = None
+        if (
+            isinstance(info.get("url"), str)
+            and info.get("ext") in {"mp4", "webm"}
+            and info.get("protocol") in {None, "http", "https"}
+        ):
+            direct_video = _build_proxy_url(info.get("url"))
+        elif isinstance(info.get("formats"), list):
+            for fmt in reversed(info["formats"]):
+                if (
+                    isinstance(fmt, dict)
+                    and fmt.get("ext") == "mp4"
+                    and fmt.get("vcodec") not in {None, "none"}
+                    and fmt.get("acodec") not in {None, "none"}
+                    and fmt.get("protocol") in {"http", "https"}
+                    and isinstance(fmt.get("url"), str)
+                ):
+                    direct_video = _build_proxy_url(fmt["url"])
+                    break
 
+        items = [
+            PreviewMediaItem(
+                title=title,
+                media_type="video" if info.get("vcodec") != "none" else "audio",
+                thumbnail_url=thumb,
+                preview_stream_url=direct_video,
+                width=info.get("width"),
+                height=info.get("height"),
+            )
+        ]
+        suggested = (
+            DownloadMode.AUDIO
+            if info.get("vcodec") == "none" and info.get("acodec") != "none"
+            else DownloadMode.VIDEO
+        )
+        self.record_log(
+            level=LogLevel.INFO,
+            action="Vista previa validada",
+            message=f"Se validó «{title[:80]}» desde {platform}.",
+            url=url_str,
+        )
+        return PreviewResponse(
+            url=url_str,
+            platform=platform,
+            title=title,
+            uploader=str(uploader) if uploader else None,
+            duration_seconds=int(duration) if isinstance(duration, (int, float)) else None,
+            suggested_mode=suggested,
+            thumbnail_url=thumb,
+            preview_video_url=direct_video,
+            items_count=1,
+            items=items,
+        )
+
+    async def _run_ytdlp_preview_json(
+        self, url_str: str, browser: BrowserType, extra_args: list[str] | None = None
+    ) -> tuple[int, str, str]:
         yt_cmd: list[str] = [
             sys.executable,
             "-m",
@@ -961,192 +1078,224 @@ class MediaDownloaderService:
             "--skip-download",
             "--no-exec",
         ]
-        _append_site_headers(yt_cmd, url_str, request.browser)
-        if request.browser != BrowserType.NONE:
-            yt_cmd.extend(["--cookies-from-browser", request.browser.value])
+        _append_site_headers(yt_cmd, url_str, browser)
+        if extra_args:
+            yt_cmd.extend(extra_args)
+        if browser != BrowserType.NONE:
+            yt_cmd.extend(["--cookies-from-browser", browser.value])
         yt_cmd.extend(["--", url_str])
+        return await run_in_threadpool(_run_subprocess_capture, yt_cmd)
 
-        rc, stdout, stderr = await run_in_threadpool(_run_subprocess_capture, yt_cmd)
+    async def _inspect_youtube_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(
+            url_str, request.browser, ["--extractor-args", "youtube:player_client=android_vr,tv,web"]
+        )
+        if rc != 0 or not stdout.strip():
+            rc2, stdout2, stderr2 = await self._run_ytdlp_preview_json(url_str, request.browser)
+            if rc2 == 0 and stdout2.strip():
+                rc, stdout, stderr = rc2, stdout2, stderr2
+            else:
+                stderr = f"{stderr}\n{stderr2}"
         if rc == 0 and stdout.strip():
             try:
                 info = json.loads(stdout.strip().splitlines()[-1])
-                title = str(info.get("title") or "Contenido multimedia")
-                uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
-                duration = info.get("duration")
-                thumb = _build_proxy_url(info.get("thumbnail"))
-                direct_video = None
-                if (
-                    isinstance(info.get("url"), str)
-                    and info.get("ext") in {"mp4", "webm"}
-                    and info.get("protocol") in {None, "http", "https"}
-                ):
-                    direct_video = _build_proxy_url(info.get("url"))
-                elif isinstance(info.get("formats"), list):
-                    for fmt in reversed(info["formats"]):
-                        if (
-                            isinstance(fmt, dict)
-                            and fmt.get("ext") == "mp4"
-                            and fmt.get("vcodec") not in {None, "none"}
-                            and fmt.get("acodec") not in {None, "none"}
-                            and fmt.get("protocol") in {"http", "https"}
-                            and isinstance(fmt.get("url"), str)
-                        ):
-                            direct_video = _build_proxy_url(fmt["url"])
-                            break
+                return self._build_ytdlp_preview_response(url_str, "YouTube", info)
+            except Exception:
+                pass
+        err_info = translate_error_for_human(stderr, request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
 
-                items = [
-                    PreviewMediaItem(
-                        title=title,
-                        media_type="video" if info.get("vcodec") != "none" else "audio",
-                        thumbnail_url=thumb,
-                        preview_stream_url=direct_video,
-                        width=info.get("width"),
-                        height=info.get("height"),
-                    )
-                ]
-                suggested = (
-                    DownloadMode.AUDIO
-                    if info.get("vcodec") == "none" and info.get("acodec") != "none"
-                    else DownloadMode.VIDEO
-                )
+    async def _inspect_instagram_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(
+            url_str, request.browser, ["--sleep-requests", "1"]
+        )
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "Instagram", info)
+            except Exception:
+                pass
+        gallery_res = await self._inspect_gallery_dl_preview(url_str, "Instagram", request.browser)
+        if isinstance(gallery_res, PreviewResponse):
+            return gallery_res
+        combined_err = f"{stderr}\n{gallery_res}"
+        err_info = translate_error_for_human(combined_err, request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
 
-                self.record_log(
-                    level=LogLevel.INFO,
-                    action="Vista previa validada",
-                    message=f"Se validó «{title[:80]}» desde {platform}.",
-                    url=url_str,
-                )
-                return PreviewResponse(
-                    url=url_str,
-                    platform=platform,
-                    title=title,
-                    uploader=str(uploader) if uploader else None,
-                    duration_seconds=int(duration) if isinstance(duration, (int, float)) else None,
-                    suggested_mode=suggested,
-                    thumbnail_url=thumb,
-                    preview_video_url=direct_video,
-                    items_count=1,
-                    items=items,
-                )
+    async def _inspect_pornhub_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "Pornhub", info)
             except Exception:
                 pass
 
-        # Respaldo directo para Pornhub si yt-dlp falla por cambios recientes del reproductor
-        host_lower = (urlparse(url_str).hostname or "").lower()
-        if "pornhub." in host_lower:
-            try:
-                ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
-                thumb_url = _build_proxy_url(ph_info.get("thumb"))
-                hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
-                mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
-                preview_stream: str | None = None
-                if mp4_list:
-                    preview_stream = _build_proxy_url(mp4_list[0][1])
-                elif hls_list:
-                    preview_hls = next((u for q, u in hls_list if q == 480), None) or next(
-                        (u for q, u in hls_list if q == 720), hls_list[-1][1]
-                    )
-                    preview_stream = (
-                        f"/api/hls-proxy?url={quote(preview_hls, safe='')}"
-                        f"&ref={quote(ph_info['referer'], safe='')}"
-                    )
-                self.record_log(
-                    level=LogLevel.INFO,
-                    action="Vista previa validada",
-                    message=f"Se validó «{ph_info['title'][:80]}» desde Pornhub.",
-                    url=ph_info["effective_url"],
+        try:
+            ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
+            thumb_url = _build_proxy_url(ph_info.get("thumb"))
+            hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
+            mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
+            preview_stream: str | None = None
+            if mp4_list:
+                preview_stream = _build_proxy_url(mp4_list[0][1])
+            elif hls_list:
+                preview_hls = next((u for q, u in hls_list if q == 480), None) or next(
+                    (u for q, u in hls_list if q == 720), hls_list[-1][1]
                 )
-                return PreviewResponse(
-                    url=ph_info["effective_url"],
-                    platform="Pornhub",
-                    title=ph_info["title"],
-                    uploader="Pornhub",
-                    duration_seconds=ph_info["duration"],
-                    suggested_mode=DownloadMode.VIDEO,
-                    thumbnail_url=thumb_url,
-                    preview_video_url=preview_stream,
-                    items_count=1,
-                    items=[
-                        PreviewMediaItem(
-                            title=ph_info["title"],
-                            media_type="video",
-                            thumbnail_url=thumb_url,
-                            preview_stream_url=preview_stream,
-                        )
-                    ],
+                preview_stream = (
+                    f"/api/hls-proxy?url={quote(preview_hls, safe='')}"
+                    f"&ref={quote(ph_info['referer'], safe='')}"
                 )
-            except Exception as ph_exc:
-                stderr = f"{stderr}\n{ph_exc}"
+            self.record_log(
+                level=LogLevel.INFO,
+                action="Vista previa validada",
+                message=f"Se validó «{ph_info['title'][:80]}» desde Pornhub.",
+                url=ph_info["effective_url"],
+            )
+            return PreviewResponse(
+                url=ph_info["effective_url"],
+                platform="Pornhub",
+                title=ph_info["title"],
+                uploader="Pornhub",
+                duration_seconds=ph_info["duration"],
+                suggested_mode=DownloadMode.VIDEO,
+                thumbnail_url=thumb_url,
+                preview_video_url=preview_stream,
+                items_count=1,
+                items=[
+                    PreviewMediaItem(
+                        title=ph_info["title"],
+                        media_type="video",
+                        thumbnail_url=thumb_url,
+                        preview_stream_url=preview_stream,
+                    )
+                ],
+            )
+        except Exception as ph_exc:
+            stderr = f"{stderr}\n{ph_exc}"
 
-        # Respaldo automático de vista previa para galerías e imágenes con gallery-dl
+        err_info = translate_error_for_human(stderr, request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
+
+    async def _inspect_gallery_dl_preview(
+        self, url_str: str, platform: str, browser: BrowserType
+    ) -> PreviewResponse | str:
+        gal_cmd: list[str] = [
+            sys.executable,
+            "-m",
+            "gallery_dl",
+            "--dump-json",
+            "--range",
+            "1-10",
+        ]
+        if browser != BrowserType.NONE:
+            gal_cmd.extend(["--cookies-from-browser", browser.value])
+        gal_cmd.extend(["--", url_str])
+
+        grc, gstdout, gstderr = await run_in_threadpool(_run_subprocess_capture, gal_cmd)
+        if grc == 0 and gstdout.strip():
+            try:
+                raw_entries = json.loads(gstdout)
+                media_items: list[PreviewMediaItem] = []
+                title_candidate = f"Galería en {platform}"
+                uploader_candidate: str | None = None
+
+                if isinstance(raw_entries, list):
+                    for entry in raw_entries:
+                        if not isinstance(entry, list) or len(entry) < 2:
+                            continue
+                        if entry[0] == 2 and isinstance(entry[1], dict):
+                            meta = entry[1]
+                            uploader_candidate = str(
+                                meta.get("author") or meta.get("username") or meta.get("uploader") or ""
+                            ) or uploader_candidate
+                            title_candidate = str(
+                                meta.get("title") or meta.get("content") or title_candidate
+                            )[:120]
+                        elif entry[0] == 3 and isinstance(entry[1], str):
+                            media_url = entry[1]
+                            ext = Path(urlparse(media_url).path).suffix.lower()
+                            is_vid = ext in _VIDEO_EXTS
+                            proxied = _build_proxy_url(media_url)
+                            media_items.append(
+                                PreviewMediaItem(
+                                    media_type="video" if is_vid else "image",
+                                    thumbnail_url=None if is_vid else proxied,
+                                    preview_stream_url=proxied if is_vid else None,
+                                )
+                            )
+
+                if media_items:
+                    first_thumb = next((m.thumbnail_url for m in media_items if m.thumbnail_url), None)
+                    self.record_log(
+                        level=LogLevel.INFO,
+                        action="Vista previa de galería",
+                        message=f"Se detectaron {len(media_items)} elementos multimedia en {platform}.",
+                        url=url_str,
+                    )
+                    return PreviewResponse(
+                        url=url_str,
+                        platform=platform,
+                        title=title_candidate,
+                        uploader=uploader_candidate,
+                        suggested_mode=DownloadMode.GALLERY,
+                        thumbnail_url=first_thumb,
+                        items_count=len(media_items),
+                        items=media_items,
+                    )
+            except Exception:
+                pass
+        return gstderr
+
+    async def inspect_preview(self, request: PreviewRequest) -> PreviewResponse:
+        """Obtiene metadatos y miniaturas mediante métodos independientes por plataforma."""
+        url_str = str(request.url)
+        platform = detect_platform_name(url_str)
+
+        if platform == "YouTube":
+            return await self._inspect_youtube_preview(url_str, request)
+        if platform == "Instagram":
+            return await self._inspect_instagram_preview(url_str, request)
+        if platform == "Pornhub":
+            return await self._inspect_pornhub_preview(url_str, request)
+
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, platform, info)
+            except Exception:
+                pass
+
+        host_lower = (urlparse(url_str).hostname or "").lower()
         cookie_warning = detect_cookie_lock_warning(stderr, request.browser)
         if cookie_warning is None and not any(t in host_lower for t in _VIDEO_ONLY_HOSTS):
-            gal_cmd: list[str] = [
-                sys.executable,
-                "-m",
-                "gallery_dl",
-                "--dump-json",
-                "--range",
-                "1-10",
-            ]
-            if request.browser != BrowserType.NONE:
-                gal_cmd.extend(["--cookies-from-browser", request.browser.value])
-            gal_cmd.extend(["--", url_str])
-
-            grc, gstdout, gstderr = await run_in_threadpool(_run_subprocess_capture, gal_cmd)
-            if grc == 0 and gstdout.strip():
-                try:
-                    raw_entries = json.loads(gstdout)
-                    media_items: list[PreviewMediaItem] = []
-                    title_candidate = f"Galería en {platform}"
-                    uploader_candidate: str | None = None
-
-                    if isinstance(raw_entries, list):
-                        for entry in raw_entries:
-                            if not isinstance(entry, list) or len(entry) < 2:
-                                continue
-                            if entry[0] == 2 and isinstance(entry[1], dict):
-                                meta = entry[1]
-                                uploader_candidate = str(
-                                    meta.get("author") or meta.get("username") or meta.get("uploader") or ""
-                                ) or uploader_candidate
-                                title_candidate = str(
-                                    meta.get("title") or meta.get("content") or title_candidate
-                                )[:120]
-                            elif entry[0] == 3 and isinstance(entry[1], str):
-                                media_url = entry[1]
-                                ext = Path(urlparse(media_url).path).suffix.lower()
-                                is_vid = ext in _VIDEO_EXTS
-                                proxied = _build_proxy_url(media_url)
-                                media_items.append(
-                                    PreviewMediaItem(
-                                        media_type="video" if is_vid else "image",
-                                        thumbnail_url=None if is_vid else proxied,
-                                        preview_stream_url=proxied if is_vid else None,
-                                    )
-                                )
-
-                    if media_items:
-                        first_thumb = next((m.thumbnail_url for m in media_items if m.thumbnail_url), None)
-                        self.record_log(
-                            level=LogLevel.INFO,
-                            action="Vista previa de galería",
-                            message=f"Se detectaron {len(media_items)} elementos multimedia en {platform}.",
-                            url=url_str,
-                        )
-                        return PreviewResponse(
-                            url=url_str,
-                            platform=platform,
-                            title=title_candidate,
-                            uploader=uploader_candidate,
-                            suggested_mode=DownloadMode.GALLERY,
-                            thumbnail_url=first_thumb,
-                            items_count=len(media_items),
-                            items=media_items,
-                        )
-                except Exception:
-                    pass
-            stderr = f"{stderr}\n{gstderr}"
+            gallery_res = await self._inspect_gallery_dl_preview(url_str, platform, request.browser)
+            if isinstance(gallery_res, PreviewResponse):
+                return gallery_res
+            stderr = f"{stderr}\n{gallery_res}"
 
         err_info = translate_error_for_human(stderr, request.browser)
         self.record_log(
@@ -1299,8 +1448,117 @@ class MediaDownloaderService:
 
         return collected
 
+    async def _download_youtube_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para YouTube."""
+        return await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+
+    async def _download_instagram_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para Instagram con respaldo automático a carruseles."""
+        if request.mode == DownloadMode.GALLERY:
+            return await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        outcome = await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+        preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
+        if not outcome.success or not preliminary_files:
+            if outcome.cookie_warning is None:
+                self._update_job(
+                    job_id,
+                    progress_percent=18.0,
+                    status_message="Extrayendo galería o carrusel de Instagram...",
+                )
+                return await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        return outcome
+
+    async def _download_facebook_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para Facebook (sin alterar su comportamiento original)."""
+        return await self._download_generic_job(job_id, url_str, job_dir, request, progress_cb)
+
+    async def _download_pornhub_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para Pornhub (mantiene flujo yt-dlp + respaldo directo)."""
+        outcome = await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+        preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
+        if (not outcome.success or not preliminary_files) and shutil.which("ffmpeg"):
+            try:
+                progress_cb(15.0, "Aplicando extractor directo de respaldo...")
+                ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
+                hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
+                mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
+                target_q = 9999 if request.quality == QualityOption.BEST else int(request.quality.value)
+                chosen_url: str | None = None
+                if mp4_list:
+                    chosen_url = next((u for q, u in mp4_list if q <= target_q), mp4_list[-1][1])
+                elif hls_list:
+                    chosen_url = next((u for q, u in hls_list if q <= target_q), hls_list[-1][1])
+
+                if chosen_url:
+                    is_audio = request.mode == DownloadMode.AUDIO
+                    ext = ".mp3" if is_audio else ".mp4"
+                    out_name = sanitize_filename(f"{ph_info['title']}{ext}", fallback_stem="video")
+                    out_path = job_dir / out_name
+                    ref_origin = ph_info["referer"].rstrip("/")
+                    header_str = f"Referer: {ref_origin}/\r\nOrigin: {ref_origin}\r\n"
+                    ff_cmd = [
+                        "ffmpeg",
+                        "-y",
+                        "-reconnect",
+                        "1",
+                        "-reconnect_streamed",
+                        "1",
+                        "-reconnect_delay_max",
+                        "3",
+                        "-user_agent",
+                        _BROWSER_UA,
+                        "-headers",
+                        header_str,
+                        "-i",
+                        chosen_url,
+                    ]
+                    if is_audio:
+                        ff_cmd.extend(["-vn", "-c:a", "libmp3lame", "-q:a", "2", str(out_path)])
+                    else:
+                        ff_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_path)])
+
+                    progress_cb(30.0, "Descargando flujo directo...")
+                    ff_rc, ff_log = await run_in_threadpool(_run_subprocess_streaming, ff_cmd, None)
+                    if ff_rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
+                        outcome = StrategyOutcome(success=True, used_gallery_engine=False, stdout_log=ff_log)
+            except Exception as ph_dl_exc:
+                outcome = StrategyOutcome(
+                    success=False,
+                    used_gallery_engine=False,
+                    stderr_log=f"{outcome.stderr_log}\n{ph_dl_exc}",
+                    error_info=translate_error_for_human(str(ph_dl_exc), request.browser),
+                )
+        return outcome
+
+    async def _download_generic_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Estrategia estándar dual yt-dlp + gallery-dl para el resto de plataformas."""
+        if request.mode == DownloadMode.GALLERY:
+            return await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        outcome = await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+        preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
+        if (not outcome.success and outcome.should_fallback) or (
+            outcome.success and not preliminary_files
+        ):
+            self._update_job(
+                job_id,
+                progress_percent=15.0,
+                status_message="Cambiando a modo galería para extraer imágenes...",
+            )
+            outcome = await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        return outcome
+
     async def process_job(self, job_id: str, request: DownloadRequest) -> None:
-        """Orquesta la descarga con respaldo automático entre video y galería."""
+        """Orquesta la descarga delegando en el método independiente de cada plataforma."""
         job_dir = ensure_downloads_dir() / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1315,76 +1573,18 @@ class MediaDownloaderService:
         )
 
         url_str = str(request.url)
-        outcome: StrategyOutcome
+        platform = detect_platform_name(url_str)
 
-        if request.mode == DownloadMode.GALLERY:
-            outcome = await self._gallery_dl.execute(url_str, job_dir, request, _progress_cb)
+        if platform == "YouTube":
+            outcome = await self._download_youtube_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "Instagram":
+            outcome = await self._download_instagram_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "Facebook":
+            outcome = await self._download_facebook_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "Pornhub":
+            outcome = await self._download_pornhub_job(job_id, url_str, job_dir, request, _progress_cb)
         else:
-            outcome = await self._yt_dlp.execute(url_str, job_dir, request, _progress_cb)
-            preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
-            host_lower = (urlparse(url_str).hostname or "").lower()
-
-            if (not outcome.success or not preliminary_files) and "pornhub." in host_lower and shutil.which("ffmpeg"):
-                try:
-                    _progress_cb(15.0, "Aplicando extractor directo de respaldo...")
-                    ph_info = await run_in_threadpool(_extract_pornhub_direct, url_str)
-                    hls_list: list[tuple[int, str]] = ph_info.get("hls_variants") or []
-                    mp4_list: list[tuple[int, str]] = ph_info.get("mp4_variants") or []
-                    target_q = 9999 if request.quality == QualityOption.BEST else int(request.quality.value)
-                    chosen_url: str | None = None
-                    if mp4_list:
-                        chosen_url = next((u for q, u in mp4_list if q <= target_q), mp4_list[-1][1])
-                    elif hls_list:
-                        chosen_url = next((u for q, u in hls_list if q <= target_q), hls_list[-1][1])
-
-                    if chosen_url:
-                        is_audio = request.mode == DownloadMode.AUDIO
-                        ext = ".mp3" if is_audio else ".mp4"
-                        out_name = sanitize_filename(f"{ph_info['title']}{ext}", fallback_stem="video")
-                        out_path = job_dir / out_name
-                        ref_origin = ph_info["referer"].rstrip("/")
-                        header_str = f"Referer: {ref_origin}/\r\nOrigin: {ref_origin}\r\n"
-                        ff_cmd = [
-                            "ffmpeg",
-                            "-y",
-                            "-reconnect",
-                            "1",
-                            "-reconnect_streamed",
-                            "1",
-                            "-reconnect_delay_max",
-                            "3",
-                            "-user_agent",
-                            _BROWSER_UA,
-                            "-headers",
-                            header_str,
-                            "-i",
-                            chosen_url,
-                        ]
-                        if is_audio:
-                            ff_cmd.extend(["-vn", "-c:a", "libmp3lame", "-q:a", "2", str(out_path)])
-                        else:
-                            ff_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_path)])
-
-                        _progress_cb(30.0, "Descargando flujo directo...")
-                        ff_rc, ff_log = await run_in_threadpool(_run_subprocess_streaming, ff_cmd, None)
-                        if ff_rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
-                            outcome = StrategyOutcome(success=True, used_gallery_engine=False, stdout_log=ff_log)
-                except Exception as ph_dl_exc:
-                    outcome = StrategyOutcome(
-                        success=False,
-                        used_gallery_engine=False,
-                        stderr_log=f"{outcome.stderr_log}\n{ph_dl_exc}",
-                        error_info=translate_error_for_human(str(ph_dl_exc), request.browser),
-                    )
-            elif (not outcome.success and outcome.should_fallback) or (
-                outcome.success and not preliminary_files
-            ):
-                self._update_job(
-                    job_id,
-                    progress_percent=15.0,
-                    status_message="Cambiando a modo galería para extraer imágenes...",
-                )
-                outcome = await self._gallery_dl.execute(url_str, job_dir, request, _progress_cb)
+            outcome = await self._download_generic_job(job_id, url_str, job_dir, request, _progress_cb)
 
         files = self._collect_and_sanitize_files(job_id, job_dir)
         now = datetime.now(timezone.utc)

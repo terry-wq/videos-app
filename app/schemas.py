@@ -179,6 +179,7 @@ class PreviewResponse(BaseModel):
     suggested_mode: DownloadMode
     thumbnail_url: str | None = None
     preview_video_url: str | None = None
+    notice: str | None = None
     items_count: int = Field(default=1, ge=1)
     items: list[PreviewMediaItem] = Field(default_factory=list)
 
