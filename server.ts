@@ -292,7 +292,14 @@ function detectPlatformName(urlStr: string): string {
     ) {
       return 'X (Twitter)';
     }
-    if (host.includes('instagram.com') || host.includes('ddinstagram.com')) return 'Instagram';
+    if (
+      host.includes('instagram.com') ||
+      host.includes('ddinstagram.com') ||
+      host.includes('kkinstagram.com') ||
+      host.includes('eeinstagram.com')
+    ) {
+      return 'Instagram';
+    }
     if (host.includes('facebook.com') || host.includes('fb.watch') || host.includes('fb.com')) {
       return 'Facebook';
     }
@@ -1231,33 +1238,97 @@ async function resolveRedirectMediaAsset(rawUrl: string, ua: string): Promise<st
   return null;
 }
 
+async function resolveInstagramMirror(
+  mirrorUrl: string,
+  ua: string
+): Promise<{ videoUrl: string | null; imageUrl: string | null }> {
+  try {
+    const safe = await assertSafePublicUrl(mirrorUrl);
+    const resp = await fetch(safe.toString(), {
+      headers: { 'User-Agent': ua, Range: 'bytes=0-1' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!resp.ok && resp.status !== 206) {
+      return { videoUrl: null, imageUrl: null };
+    }
+    const finalUrl = resp.url || safe.toString();
+    await assertSafePublicUrl(finalUrl);
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ct.startsWith('video/')) {
+      return { videoUrl: finalUrl, imageUrl: null };
+    }
+    if (ct.startsWith('image/')) {
+      return { videoUrl: null, imageUrl: finalUrl };
+    }
+    if (!ct.includes('html')) {
+      return { videoUrl: null, imageUrl: null };
+    }
+
+    const html = (await resp.text()).slice(0, 500_000);
+    const resolveRel = (raw: string | null): string | null => {
+      if (!raw) return null;
+      try {
+        return new URL(decodeHtmlEntities(raw), finalUrl).toString();
+      } catch {
+        return null;
+      }
+    };
+    const rawVid = resolveRel(
+      extractMetaTag(html, 'og:video:secure_url') ||
+        extractMetaTag(html, 'og:video:url') ||
+        extractMetaTag(html, 'og:video') ||
+        extractMetaTag(html, 'twitter:player:stream')
+    );
+    const rawImg = resolveRel(extractMetaTag(html, 'og:image') || extractMetaTag(html, 'twitter:image'));
+    const [resolvedVid, resolvedImg] = await Promise.all([
+      rawVid ? resolveRedirectMediaAsset(rawVid, ua) : Promise.resolve(null),
+      rawImg ? resolveRedirectMediaAsset(rawImg, ua) : Promise.resolve(null),
+    ]);
+    return {
+      videoUrl: resolvedVid || (rawVid && /^https?:\/\//i.test(rawVid) ? rawVid : null),
+      imageUrl: resolvedImg || (rawImg && /^https?:\/\//i.test(rawImg) ? rawImg : null),
+    };
+  } catch {
+    return { videoUrl: null, imageUrl: null };
+  }
+}
+
 async function inspectInstagram(urlStr: string): Promise<InspectedMedia> {
   let effectiveInputUrl = urlStr;
 
-  // Resolver enlaces cortos tipo /share/... antes de extraer el shortcode
+  // Resolver enlaces cortos tipo /share/... con ambos User-Agents antes de extraer el shortcode
   if (/instagram\.com\/share\//i.test(urlStr)) {
-    try {
-      const shareRes = await fetch(urlStr, {
-        headers: { 'User-Agent': CRAWLER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(9000),
-      });
-      if (shareRes.url && /\/(?:p|reel|reels|tv)\//i.test(shareRes.url)) {
-        effectiveInputUrl = shareRes.url;
-      } else if (shareRes.ok) {
-        const shareHtml = await shareRes.text();
-        const ogUrl = extractMetaTag(shareHtml, 'og:url');
-        if (ogUrl && /\/(?:p|reel|reels|tv)\//i.test(ogUrl)) {
-          effectiveInputUrl = ogUrl;
+    for (const shareUa of [CRAWLER_UA, BROWSER_UA]) {
+      try {
+        const shareRes = await fetch(urlStr, {
+          headers: { 'User-Agent': shareUa, 'Accept-Language': 'en-US,en;q=0.9' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(9000),
+        });
+        if (shareRes.url && /\/(?:p|reel|reels|tv)\//i.test(shareRes.url)) {
+          effectiveInputUrl = shareRes.url;
+          break;
         }
+        if (shareRes.ok) {
+          const shareHtml = await shareRes.text();
+          const ogUrl =
+            extractMetaTag(shareHtml, 'og:url') ||
+            shareHtml.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1] ||
+            null;
+          if (ogUrl && /\/(?:p|reel|reels|tv)\//i.test(ogUrl)) {
+            effectiveInputUrl = ogUrl;
+            break;
+          }
+        }
+      } catch {
+        // Probar siguiente User-Agent
       }
-    } catch {
-      // Continuar con la URL original
     }
   }
 
   const scMatch = effectiveInputUrl.match(
-    /instagram\.com\/(?:[^/]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i
+    /(?:instagram\.com|ddinstagram\.com|kkinstagram\.com|eeinstagram\.com)\/(?:[^/]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/i
   );
   const kindSlug = scMatch?.[1]?.toLowerCase() || 'p';
   const isReel = kindSlug === 'reel' || kindSlug === 'reels' || kindSlug === 'tv';
@@ -1266,15 +1337,38 @@ async function inspectInstagram(urlStr: string): Promise<InspectedMedia> {
     ? `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/`
     : effectiveInputUrl;
 
-  const [ogHtmlRes, oembedRes, embedCrawlerRes, embedBrowserRes, eeRes] = await Promise.allSettled([
+  const browserHeaders = {
+    'User-Agent': BROWSER_UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-Mode': 'navigate',
+  };
+
+  // Combinar la estrategia original (BROWSER_UA + CRAWLER_UA + OpenGraph + oEmbed + embed) con contextJSON y mirrors
+  const [
+    browserHtmlRes,
+    ogHtmlRes,
+    oembedRes,
+    embedCrawlerRes,
+    embedPlainRes,
+    embedBrowserRes,
+    kkMirrorRes,
+    eeMirrorRes,
+  ] = await Promise.allSettled([
+    fetch(normalizedIgUrl, {
+      headers: browserHeaders,
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    }).then(async (r) => (r.ok ? (await r.text()).slice(0, 2_500_000) : '')),
     fetch(normalizedIgUrl, {
       headers: { 'User-Agent': CRAWLER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
       redirect: 'follow',
       signal: AbortSignal.timeout(10000),
-    }).then(async (r) => ({ url: r.url || normalizedIgUrl, html: r.ok ? await r.text() : '' })),
+    }).then(async (r) => (r.ok ? (await r.text()).slice(0, 2_000_000) : '')),
     fetch(`https://www.instagram.com/api/v1/oembed/?url=${encodeURIComponent(normalizedIgUrl)}`, {
       headers: { 'User-Agent': CRAWLER_UA },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(9000),
     }).then((r) => (r.ok ? r.json() : null)),
     shortcode
       ? fetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
@@ -1283,109 +1377,244 @@ async function inspectInstagram(urlStr: string): Promise<InspectedMedia> {
         }).then((r) => (r.ok ? r.text() : ''))
       : Promise.resolve(''),
     shortcode
+      ? fetch(`https://www.instagram.com/p/${shortcode}/embed/`, {
+          headers: { 'User-Agent': CRAWLER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          signal: AbortSignal.timeout(9000),
+        }).then((r) => (r.ok ? r.text() : ''))
+      : Promise.resolve(''),
+    shortcode
       ? fetch(`https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/embed/captioned/`, {
-          headers: { 'User-Agent': BROWSER_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          headers: browserHeaders,
           signal: AbortSignal.timeout(10000),
         }).then((r) => (r.ok ? r.text() : ''))
       : Promise.resolve(''),
     shortcode
-      ? fetch(`https://eeinstagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/`, {
-          headers: { 'User-Agent': DISCORD_UA },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(9000),
-        }).then(async (r) => ({ base: r.url || `https://eeinstagram.com/p/${shortcode}/`, html: r.ok ? await r.text() : '' }))
-      : Promise.resolve({ base: '', html: '' }),
+      ? resolveInstagramMirror(`https://kkinstagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/`, DISCORD_UA)
+      : Promise.resolve({ videoUrl: null, imageUrl: null }),
+    shortcode
+      ? resolveInstagramMirror(`https://eeinstagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/`, DISCORD_UA)
+      : Promise.resolve({ videoUrl: null, imageUrl: null }),
   ]);
 
-  const ogData = ogHtmlRes.status === 'fulfilled' ? ogHtmlRes.value : { url: normalizedIgUrl, html: '' };
-  const ogHtml = ogData.html;
+  const browserHtml = browserHtmlRes.status === 'fulfilled' ? browserHtmlRes.value : '';
+  const ogHtml = ogHtmlRes.status === 'fulfilled' ? ogHtmlRes.value : '';
   const igOembed = oembedRes.status === 'fulfilled' ? (oembedRes.value as any) : null;
   const embedCrawlerHtml = embedCrawlerRes.status === 'fulfilled' ? embedCrawlerRes.value : '';
+  const embedPlainHtml = embedPlainRes.status === 'fulfilled' ? embedPlainRes.value : '';
   const embedBrowserHtml = embedBrowserRes.status === 'fulfilled' ? embedBrowserRes.value : '';
-  const combinedEmbedHtml = `${embedCrawlerHtml}\n${embedBrowserHtml}`;
-  const eeData = eeRes.status === 'fulfilled' ? eeRes.value : { base: '', html: '' };
+  const combinedEmbedHtml = `${embedCrawlerHtml}\n${embedPlainHtml}\n${embedBrowserHtml}`;
+  const combinedDirectHtml = `${ogHtml}\n${browserHtml}`;
 
-  const ogTitle = extractMetaTag(ogHtml, 'og:title');
-  const ogDesc = extractMetaTag(eeData.html, 'og:description') || extractMetaTag(ogHtml, 'og:description');
-  const ogImage = extractMetaTag(ogHtml, 'og:image');
-  const ogVideo =
-    extractMetaTag(ogHtml, 'og:video:secure_url') ||
-    extractMetaTag(ogHtml, 'og:video:url') ||
-    extractMetaTag(ogHtml, 'og:video') ||
-    extractMetaTag(ogHtml, 'twitter:player:stream');
+  const kkMirror = kkMirrorRes.status === 'fulfilled' ? kkMirrorRes.value : { videoUrl: null, imageUrl: null };
+  const eeMirror = eeMirrorRes.status === 'fulfilled' ? eeMirrorRes.value : { videoUrl: null, imageUrl: null };
 
-  // Extraer video e imágenes desde eeinstagram si expone rutas directas /videos/ o /images/
-  const resolveEeUrl = (raw: string | null) => {
-    if (!raw) return null;
+  // 1. Extraer datos oficiales desde contextJSON incrustado en /embed/ (soporta Reels, fotos y carruseles)
+  type ContextSlide = { mediaType: 'video' | 'image'; url: string; thumbUrl: string | null };
+  const contextSlides: ContextSlide[] = [];
+  let contextCaption: string | null = null;
+  let contextOwner: string | null = null;
+  let contextDuration: number | null = null;
+
+  for (const htmlBlock of [embedCrawlerHtml, embedPlainHtml, embedBrowserHtml]) {
+    if (!htmlBlock) continue;
+    const ctxMatch = htmlBlock.match(/"contextJSON"\s*:\s*("(?:[^"\\]|\\.)*")/);
+    if (!ctxMatch?.[1]) continue;
     try {
-      return new URL(decodeHtmlEntities(raw), eeData.base || 'https://eeinstagram.com/').toString();
+      const ctxParsed = JSON.parse(JSON.parse(ctxMatch[1]));
+      const mediaNode = ctxParsed?.gql_data?.shortcode_media || ctxParsed?.shortcode_media;
+      if (!mediaNode || typeof mediaNode !== 'object') continue;
+
+      if (mediaNode.owner?.username) {
+        contextOwner = `@${String(mediaNode.owner.username)}`;
+      }
+      const capText = mediaNode.edge_media_to_caption?.edges?.[0]?.node?.text;
+      if (typeof capText === 'string' && capText.trim()) {
+        contextCaption = capText.trim();
+      }
+      if (typeof mediaNode.video_duration === 'number' && mediaNode.video_duration > 0) {
+        contextDuration = Math.round(mediaNode.video_duration);
+      }
+
+      const sidecarEdges = mediaNode.edge_sidecar_to_children?.edges;
+      if (Array.isArray(sidecarEdges) && sidecarEdges.length > 0) {
+        for (const edge of sidecarEdges) {
+          const node = edge?.node;
+          if (!node) continue;
+          if (node.is_video && typeof node.video_url === 'string' && node.video_url.startsWith('http')) {
+            contextSlides.push({
+              mediaType: 'video',
+              url: node.video_url,
+              thumbUrl: typeof node.display_url === 'string' ? node.display_url : null,
+            });
+          } else if (typeof node.display_url === 'string' && node.display_url.startsWith('http')) {
+            contextSlides.push({
+              mediaType: 'image',
+              url: node.display_url,
+              thumbUrl: node.display_url,
+            });
+          }
+        }
+      } else if (mediaNode.is_video && typeof mediaNode.video_url === 'string' && mediaNode.video_url.startsWith('http')) {
+        contextSlides.push({
+          mediaType: 'video',
+          url: mediaNode.video_url,
+          thumbUrl: typeof mediaNode.display_url === 'string' ? mediaNode.display_url : null,
+        });
+      } else if (typeof mediaNode.display_url === 'string' && mediaNode.display_url.startsWith('http')) {
+        contextSlides.push({
+          mediaType: 'image',
+          url: mediaNode.display_url,
+          thumbUrl: mediaNode.display_url,
+        });
+      }
+      if (contextSlides.length > 0) break;
     } catch {
-      return null;
+      // Ignorar contextJSON inválido y usar los respaldos
+    }
+  }
+
+  // 2. Metadatos OpenGraph + HTML directo (comportamiento clásico original de inspectGenericOpenGraph)
+  const ogTitle =
+    extractMetaTag(ogHtml, 'og:title') ||
+    extractMetaTag(browserHtml, 'og:title') ||
+    browserHtml.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ||
+    null;
+  const ogDesc = extractMetaTag(ogHtml, 'og:description') || extractMetaTag(browserHtml, 'og:description');
+  const ogImage = extractMetaTag(ogHtml, 'og:image') || extractMetaTag(browserHtml, 'og:image');
+  const ogVideo =
+    extractMetaTag(combinedDirectHtml, 'og:video:secure_url') ||
+    extractMetaTag(combinedDirectHtml, 'og:video:url') ||
+    extractMetaTag(combinedDirectHtml, 'og:video') ||
+    extractMetaTag(combinedDirectHtml, 'twitter:player:stream') ||
+    combinedDirectHtml.match(/<(?:video|source)[^>]+src=["'](https?:\/\/[^"']+\.(?:mp4|webm|m3u8)[^"']*)["']/i)?.[1] ||
+    null;
+
+  // 3. Respaldo regex en embed/captioned y HTML directo (deduplicando por ruta del asset para no repetir la misma foto)
+  const addUniqueAsset = (list: string[], seenPaths: Set<string>, candidate: string) => {
+    if (!candidate.startsWith('http') || /\/t51\.2885-19\//i.test(candidate)) return;
+    let assetKey = candidate;
+    try {
+      assetKey = path.posix.basename(new URL(candidate).pathname) || candidate;
+    } catch {
+      // Usar URL completa si falla parsing
+    }
+    if (!seenPaths.has(assetKey)) {
+      seenPaths.add(assetKey);
+      list.push(candidate);
     }
   };
-  const eeRawVideo = resolveEeUrl(
-    extractMetaTag(eeData.html, 'og:video:secure_url') ||
-      extractMetaTag(eeData.html, 'og:video') ||
-      extractMetaTag(eeData.html, 'twitter:player:stream')
-  );
-  const eeRawImage = resolveEeUrl(extractMetaTag(eeData.html, 'og:image'));
 
-  const [eeResolvedVideo, eeResolvedImage] = await Promise.all([
-    eeRawVideo ? resolveRedirectMediaAsset(eeRawVideo, DISCORD_UA) : Promise.resolve(null),
-    eeRawImage ? resolveRedirectMediaAsset(eeRawImage, DISCORD_UA) : Promise.resolve(null),
-  ]);
-
-  // Extraer múltiples imágenes o videos de carrusel desde embed/captioned
   const embedImages: string[] = [];
+  const seenImageKeys = new Set<string>();
   for (const m of combinedEmbedHtml.matchAll(
     /<img[^>]+class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]+src=["']([^"']+)["']|<img[^>]+src=["']([^"']+)["'][^>]+class=["'][^"']*EmbeddedMediaImage[^"']*["']/gi
   )) {
-    const u = decodeHtmlEntities(m[1] || m[2] || '').trim();
-    if (u.startsWith('http') && !embedImages.includes(u)) {
-      embedImages.push(u);
-    }
+    addUniqueAsset(embedImages, seenImageKeys, decodeHtmlEntities(m[1] || m[2] || '').trim());
   }
-  for (const m of combinedEmbedHtml.matchAll(/"display_url"\s*:\s*"([^"]+)"/gi)) {
-    const u = unescapeEmbeddedUrl(m[1]);
-    if (u.startsWith('http') && !embedImages.includes(u)) {
-      embedImages.push(u);
-    }
+  for (const m of `${combinedEmbedHtml}\n${browserHtml}`.matchAll(/\\?"display_url\\?"\s*:\s*\\?"([^"\\]+(?:\\.[^"\\]*)*)\\?"/gi)) {
+    const u = unescapeEmbeddedUrl(m[1].replace(/\\\\\//g, '/').replace(/\\u0026/gi, '&'));
+    addUniqueAsset(embedImages, seenImageKeys, u);
   }
 
   const embedVideos: string[] = [];
-  for (const m of combinedEmbedHtml.matchAll(
-    /<(?:video|source)[^>]+src=["']([^"']+)["']|"video_url"\s*:\s*"([^"]+)"|"playable_url"\s*:\s*"([^"]+)"/gi
+  const seenVideoKeys = new Set<string>();
+  for (const m of `${combinedEmbedHtml}\n${browserHtml}`.matchAll(
+    /<(?:video|source)[^>]+src=["']([^"']+)["']|\\?"(?:video_url|playable_url)\\?"\s*:\s*\\?"(https?:[^"\\]+(?:\\.[^"\\]*)*)\\?"/gi
   )) {
-    const raw = m[1] || m[2] || m[3] || '';
-    const u = unescapeEmbeddedUrl(raw);
-    if (u.startsWith('http') && !embedVideos.includes(u)) {
-      embedVideos.push(u);
-    }
+    const raw = m[1] || m[2] || '';
+    const u = unescapeEmbeddedUrl(raw.replace(/\\\\\//g, '/').replace(/\\u0026/gi, '&'));
+    addUniqueAsset(embedVideos, seenVideoKeys, u);
   }
 
-  const videoCandidates = [ogVideo, eeResolvedVideo, ...embedVideos].filter(
-    (u): u is string => Boolean(u && u.startsWith('http'))
-  );
-  const uniqueVideos = [...new Set(videoCandidates)];
-
-  const imageCandidates = [eeResolvedImage, ...embedImages, ogImage, igOembed?.thumbnail_url].filter(
-    (u): u is string => Boolean(u && u.startsWith('http'))
-  );
-  const uniqueImages = [...new Set(imageCandidates)];
-
+  const rawTitleClean =
+    ogTitle && !/^(?:Instagram|Login\s*[•·]\s*Instagram)$/i.test(ogTitle.trim()) ? ogTitle : null;
   const cleanTitle = decodeHtmlEntities(
-    String(igOembed?.title || ogTitle || ogDesc || 'Publicación de Instagram')
+    String(igOembed?.title || contextCaption || rawTitleClean || ogDesc || 'Publicación de Instagram')
   )
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 150);
   const uploader = igOembed?.author_name
     ? `@${igOembed.author_name}`
-    : ogTitle?.match(/^(.+?)\s+on Instagram:/i)?.[1] || 'Instagram';
+    : contextOwner || ogTitle?.match(/^(.+?)\s+on Instagram:/i)?.[1] || 'Instagram';
+
+  const directItems: DirectDownloadItem[] = [];
+  const items: PreviewMediaItem[] = [];
+
+  if (contextSlides.length > 0) {
+    const primaryThumb = toProxyUrl(
+      contextSlides.find((s) => s.thumbUrl)?.thumbUrl || ogImage || igOembed?.thumbnail_url || null,
+      'https://www.instagram.com/'
+    );
+    for (const slide of contextSlides) {
+      const thumbProxy = toProxyUrl(slide.thumbUrl || ogImage || null, 'https://www.instagram.com/');
+      if (slide.mediaType === 'video') {
+        const vidProxy = toProxyUrl(slide.url, 'https://www.instagram.com/');
+        directItems.push({
+          url: slide.url,
+          mediaType: 'video',
+          ext: '.mp4',
+          kind: 'direct',
+          referer: 'https://www.instagram.com/',
+        });
+        items.push({
+          title: cleanTitle,
+          media_type: 'video',
+          thumbnail_url: thumbProxy || primaryThumb,
+          preview_stream_url: vidProxy,
+        });
+      } else {
+        directItems.push({
+          url: slide.url,
+          mediaType: 'image',
+          ext: '.jpg',
+          kind: 'direct',
+          referer: 'https://www.instagram.com/',
+        });
+        items.push({
+          title: cleanTitle,
+          media_type: 'image',
+          thumbnail_url: thumbProxy || primaryThumb,
+        });
+      }
+    }
+
+    const firstVideo = items.find((i) => i.media_type === 'video');
+    return {
+      preview: {
+        url: normalizedIgUrl,
+        platform: 'Instagram',
+        title: cleanTitle,
+        uploader,
+        duration_seconds: contextDuration,
+        suggested_mode: firstVideo ? (items.length > 1 ? 'gallery' : 'video') : 'gallery',
+        thumbnail_url: primaryThumb || items[0]?.thumbnail_url || null,
+        preview_video_url: firstVideo?.preview_stream_url || null,
+        items_count: items.length,
+        items,
+      },
+      directItems,
+    };
+  }
+
+  const videoCandidates = [
+    ogVideo,
+    kkMirror.videoUrl,
+    eeMirror.videoUrl,
+    ...embedVideos,
+  ].filter((u): u is string => Boolean(u && u.startsWith('http')));
+  const uniqueVideos = [...new Set(videoCandidates)];
+
+  const imageCandidates = [
+    kkMirror.imageUrl,
+    eeMirror.imageUrl,
+    ...embedImages,
+    ogImage,
+    igOembed?.thumbnail_url,
+  ].filter((u): u is string => Boolean(u && u.startsWith('http')));
+  const uniqueImages = [...new Set(imageCandidates)];
 
   if (uniqueVideos.length > 0 || uniqueImages.length > 0) {
-    const directItems: DirectDownloadItem[] = [];
-    const items: PreviewMediaItem[] = [];
     const primaryThumb = toProxyUrl(uniqueImages[0] || null, 'https://www.instagram.com/');
 
     if (uniqueVideos.length > 0) {
@@ -1406,11 +1635,10 @@ async function inspectInstagram(urlStr: string): Promise<InspectedMedia> {
         });
       }
     } else {
-      // Si eeinstagram solo devolvió el primer slide pero sabemos que es carrusel o embedImages tiene varios, incluirlos sin duplicar el mismo CDN asset
       const selectedImages =
         embedImages.length > 1
           ? embedImages
-          : [eeResolvedImage || embedImages[0] || ogImage || igOembed?.thumbnail_url].filter(
+          : [kkMirror.imageUrl || eeMirror.imageUrl || embedImages[0] || ogImage || igOembed?.thumbnail_url].filter(
               (u): u is string => Boolean(u && u.startsWith('http'))
             );
 
@@ -1438,6 +1666,7 @@ async function inspectInstagram(urlStr: string): Promise<InspectedMedia> {
         platform: 'Instagram',
         title: cleanTitle,
         uploader,
+        duration_seconds: contextDuration,
         suggested_mode: firstVideo ? 'video' : 'gallery',
         thumbnail_url: primaryThumb || items[0]?.thumbnail_url || null,
         preview_video_url: firstVideo?.preview_stream_url || null,
@@ -2302,13 +2531,19 @@ async function downloadInstagramJobItem(ctx: PlatformDownloadContext): Promise<D
     headers: { 'User-Agent': BROWSER_UA, Referer: item.referer || 'https://www.instagram.com/' },
     signal: AbortSignal.timeout(45000),
   });
-  if (!resp.ok) {
+  if (!resp.ok || (resp.headers.get('content-type') || '').includes('text/html')) {
     resp = await fetch(safeRemote.toString(), {
       headers: { 'User-Agent': CRAWLER_UA },
       signal: AbortSignal.timeout(45000),
     });
   }
-  if (!resp.ok) return null;
+  if (!resp.ok || (resp.headers.get('content-type') || '').includes('text/html')) {
+    resp = await fetch(safeRemote.toString(), {
+      headers: { 'User-Agent': DISCORD_UA },
+      signal: AbortSignal.timeout(45000),
+    });
+  }
+  if (!resp.ok || (resp.headers.get('content-type') || '').includes('text/html')) return null;
 
   const bytes = Buffer.from(await resp.arrayBuffer());
   const filename = `${stem}_${index + 1}${item.ext}`;

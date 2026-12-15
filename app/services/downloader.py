@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import os
 import re
@@ -94,7 +95,7 @@ def detect_platform_name(url: str) -> str:
         return "YouTube"
     if "twitter.com" in host or "x.com" in host:
         return "X (Twitter)"
-    if "instagram.com" in host:
+    if any(k in host for k in ("instagram.com", "ddinstagram.com", "kkinstagram.com", "eeinstagram.com")):
         return "Instagram"
     if "facebook.com" in host or "fb.watch" in host or "fb.com" in host:
         return "Facebook"
@@ -565,6 +566,142 @@ def _extract_pornhub_direct(url_str: str) -> dict[str, Any]:
     }
 
 
+_CRAWLER_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+_DISCORD_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+
+
+def _extract_instagram_direct(url: str) -> dict[str, Any]:
+    """Extractor directo de respaldo para publicaciones, reels y carruseles públicos de Instagram."""
+    effective_url = url
+    if "/share/" in effective_url.lower():
+        for ua in (_CRAWLER_UA, _BROWSER_UA):
+            try:
+                req = urllib.request.Request(effective_url, headers={"User-Agent": ua})
+                with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+                    final_u = resp.geturl()
+                    if re.search(r"/(?:p|reel|reels|tv)/", final_u, re.I):
+                        effective_url = final_u
+                        break
+                    body = resp.read(300_000).decode("utf-8", errors="replace")
+                    m_og = re.search(r'property=["\']og:url["\'][^>]+content=["\']([^"\']+)["\']', body, re.I)
+                    if m_og and re.search(r"/(?:p|reel|reels|tv)/", m_og.group(1), re.I):
+                        effective_url = html_lib.unescape(m_og.group(1))
+                        break
+            except Exception:
+                continue
+
+    sc_m = re.search(
+        r"(?:instagram\.com|ddinstagram\.com|kkinstagram\.com|eeinstagram\.com)/(?:[^/]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)",
+        effective_url,
+        re.I,
+    )
+    kind = (sc_m.group(1) if sc_m else "p").lower()
+    is_reel = kind in {"reel", "reels", "tv"}
+    shortcode = sc_m.group(2) if sc_m else None
+    norm_url = f"https://www.instagram.com/{'reel' if is_reel else 'p'}/{shortcode}/" if shortcode else effective_url
+
+    def _fetch_text(target: str, ua: str, timeout: int = 10) -> str:
+        req = urllib.request.Request(target, headers={"User-Agent": ua, "Accept-Language": "en-US,en;q=0.9"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            return resp.read(1_800_000).decode("utf-8", errors="replace")
+
+    def _meta(page: str, prop: str) -> str | None:
+        m = re.search(
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']+)["\']',
+            page,
+            re.I,
+        ) or re.search(
+            rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']',
+            page,
+            re.I,
+        )
+        return html_lib.unescape(m.group(1)).strip() if m else None
+
+    slides: list[dict[str, Any]] = []
+    title = "Publicación de Instagram"
+    uploader = "Instagram"
+    duration: int | None = None
+
+    if shortcode:
+        for embed_path in (f"https://www.instagram.com/p/{shortcode}/embed/captioned/", f"https://www.instagram.com/p/{shortcode}/embed/"):
+            try:
+                emb_html = _fetch_text(embed_path, _CRAWLER_UA)
+                ctx_m = re.search(r'"contextJSON"\s*:\s*("(?:[^"\\]|\\.)*")', emb_html)
+                if ctx_m:
+                    ctx_obj = json.loads(json.loads(ctx_m.group(1)))
+                    media_node = (ctx_obj.get("gql_data") or {}).get("shortcode_media") or ctx_obj.get("shortcode_media") or {}
+                    owner_name = (media_node.get("owner") or {}).get("username")
+                    if owner_name:
+                        uploader = f"@{owner_name}"
+                    cap_edges = ((media_node.get("edge_media_to_caption") or {}).get("edges") or [])
+                    if cap_edges and isinstance(cap_edges[0], dict):
+                        cap_text = ((cap_edges[0].get("node") or {}).get("text") or "").strip()
+                        if cap_text:
+                            title = cap_text[:150]
+                    if isinstance(media_node.get("video_duration"), (int, float)):
+                        duration = int(media_node["video_duration"])
+                    sidecar = ((media_node.get("edge_sidecar_to_children") or {}).get("edges") or [])
+                    nodes = [e.get("node") for e in sidecar if isinstance(e, dict) and e.get("node")] if sidecar else [media_node]
+                    for node in nodes:
+                        if node.get("is_video") and isinstance(node.get("video_url"), str):
+                            slides.append({"media_type": "video", "url": node["video_url"], "thumb": node.get("display_url")})
+                        elif isinstance(node.get("display_url"), str):
+                            slides.append({"media_type": "image", "url": node["display_url"], "thumb": node["display_url"]})
+                    if slides:
+                        break
+            except Exception:
+                continue
+
+    if not slides:
+        for ua in (_CRAWLER_UA, _BROWSER_UA):
+            try:
+                page_html = _fetch_text(norm_url, ua)
+                og_title = _meta(page_html, "og:title")
+                if og_title and not re.match(r"^(?:Instagram|Login)", og_title, re.I):
+                    title = og_title[:150]
+                og_vid = (
+                    _meta(page_html, "og:video:secure_url")
+                    or _meta(page_html, "og:video:url")
+                    or _meta(page_html, "og:video")
+                )
+                og_img = _meta(page_html, "og:image")
+                if og_vid and og_vid.startswith("http"):
+                    slides.append({"media_type": "video", "url": og_vid, "thumb": og_img})
+                    break
+                if og_img and og_img.startswith("http") and not slides:
+                    slides.append({"media_type": "image", "url": og_img, "thumb": og_img})
+            except Exception:
+                continue
+
+    if shortcode and (not slides or all(s["media_type"] == "image" for s in slides)):
+        try:
+            kk_req = urllib.request.Request(
+                f"https://kkinstagram.com/{'reel' if is_reel else 'p'}/{shortcode}/",
+                headers={"User-Agent": _DISCORD_UA, "Range": "bytes=0-1"},
+            )
+            with urllib.request.urlopen(kk_req, timeout=8) as kk_resp:  # noqa: S310
+                ct = (kk_resp.headers.get("Content-Type") or "").lower()
+                final_u = kk_resp.geturl()
+                if ct.startswith("video/") and final_u.startswith("http"):
+                    thumb_existing = slides[0]["thumb"] if slides else None
+                    slides = [{"media_type": "video", "url": final_u, "thumb": thumb_existing}]
+                elif ct.startswith("image/") and final_u.startswith("http") and not slides:
+                    slides = [{"media_type": "image", "url": final_u, "thumb": final_u}]
+        except Exception:
+            pass
+
+    if not slides:
+        raise ValueError("No se encontró contenido público accesible en Instagram.")
+
+    return {
+        "effective_url": norm_url,
+        "title": title,
+        "uploader": uploader,
+        "duration": duration,
+        "slides": slides,
+    }
+
+
 def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None:
     """Agrega cabeceras estándar de navegador y cookies públicas de consentimiento si aplican."""
     cmd.extend(
@@ -655,9 +792,9 @@ class YtDlpStrategy(DownloaderStrategy):
         return cmd
 
     def _build_instagram_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
-        """Construye el comando específico para Instagram con pausa anti-límite."""
+        """Construye el comando clásico de Instagram (comportamiento original yt-dlp)."""
         cmd = self._build_base_command(url, target_dir, request)
-        cmd.extend(["--sleep-requests", "1", "--", url])
+        cmd.extend(["--", url])
         return cmd
 
     def _build_facebook_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
@@ -1113,9 +1250,7 @@ class MediaDownloaderService:
         raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
 
     async def _inspect_instagram_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
-        rc, stdout, stderr = await self._run_ytdlp_preview_json(
-            url_str, request.browser, ["--sleep-requests", "1"]
-        )
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
         if rc == 0 and stdout.strip():
             try:
                 info = json.loads(stdout.strip().splitlines()[-1])
@@ -1125,6 +1260,50 @@ class MediaDownloaderService:
         gallery_res = await self._inspect_gallery_dl_preview(url_str, "Instagram", request.browser)
         if isinstance(gallery_res, PreviewResponse):
             return gallery_res
+
+        try:
+            ig_info = await run_in_threadpool(_extract_instagram_direct, url_str)
+            slides = ig_info["slides"]
+            preview_items: list[PreviewMediaItem] = []
+            for slide in slides:
+                thumb_p = _build_proxy_url(slide.get("thumb"))
+                vid_p = _build_proxy_url(slide["url"]) if slide["media_type"] == "video" else None
+                preview_items.append(
+                    PreviewMediaItem(
+                        title=ig_info["title"],
+                        media_type=slide["media_type"],
+                        thumbnail_url=thumb_p,
+                        preview_stream_url=vid_p,
+                    )
+                )
+            first_video = next((it for it in preview_items if it.media_type == "video"), None)
+            first_thumb = next((it.thumbnail_url for it in preview_items if it.thumbnail_url), None)
+            suggested = (
+                DownloadMode.GALLERY
+                if len(preview_items) > 1 or first_video is None
+                else DownloadMode.VIDEO
+            )
+            self.record_log(
+                level=LogLevel.INFO,
+                action="Vista previa validada",
+                message=f"Se validó «{ig_info['title'][:80]}» desde Instagram.",
+                url=ig_info["effective_url"],
+            )
+            return PreviewResponse(
+                url=ig_info["effective_url"],
+                platform="Instagram",
+                title=ig_info["title"],
+                uploader=ig_info["uploader"],
+                duration_seconds=ig_info["duration"],
+                suggested_mode=suggested,
+                thumbnail_url=first_thumb,
+                preview_video_url=first_video.preview_stream_url if first_video else None,
+                items_count=len(preview_items),
+                items=preview_items,
+            )
+        except Exception:
+            pass
+
         combined_err = f"{stderr}\n{gallery_res}"
         err_info = translate_error_for_human(combined_err, request.browser)
         self.record_log(
@@ -1457,19 +1636,76 @@ class MediaDownloaderService:
     async def _download_instagram_job(
         self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
     ) -> StrategyOutcome:
-        """Método independiente de descarga para Instagram con respaldo automático a carruseles."""
+        """Método independiente de descarga para Instagram (flujo original yt-dlp + gallery-dl + respaldo directo)."""
         if request.mode == DownloadMode.GALLERY:
-            return await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
-        outcome = await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+            outcome = await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        else:
+            outcome = await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+            preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
+            if not outcome.success or not preliminary_files:
+                if outcome.cookie_warning is None:
+                    self._update_job(
+                        job_id,
+                        progress_percent=18.0,
+                        status_message="Extrayendo galería o carrusel de Instagram...",
+                    )
+                    outcome = await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+
         preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
-        if not outcome.success or not preliminary_files:
-            if outcome.cookie_warning is None:
-                self._update_job(
-                    job_id,
-                    progress_percent=18.0,
-                    status_message="Extrayendo galería o carrusel de Instagram...",
-                )
-                return await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
+        if outcome.success and preliminary_files:
+            return outcome
+
+        if outcome.cookie_warning is None:
+            try:
+                progress_cb(25.0, "Aplicando extractor directo de Instagram...")
+                ig_info = await run_in_threadpool(_extract_instagram_direct, url_str)
+                slides = ig_info["slides"]
+                stem = Path(sanitize_filename(f"{ig_info['title']}.tmp", fallback_stem="instagram")).stem
+
+                def _save_direct_slides() -> int:
+                    saved = 0
+                    for idx, slide in enumerate(slides, start=1):
+                        ext = ".mp4" if slide["media_type"] == "video" else ".jpg"
+                        out_path = job_dir / f"{stem}_{idx}{ext}"
+                        if request.mode == DownloadMode.AUDIO and slide["media_type"] == "video" and shutil.which("ffmpeg"):
+                            mp3_path = job_dir / f"{stem}_{idx}.mp3"
+                            proc = subprocess.run(
+                                [
+                                    "ffmpeg",
+                                    "-y",
+                                    "-user_agent",
+                                    _BROWSER_UA,
+                                    "-i",
+                                    slide["url"],
+                                    "-vn",
+                                    "-c:a",
+                                    "libmp3lame",
+                                    "-q:a",
+                                    "2",
+                                    str(mp3_path),
+                                ],
+                                capture_output=True,
+                                timeout=120,
+                            )
+                            if proc.returncode == 0 and mp3_path.exists() and mp3_path.stat().st_size > 0:
+                                saved += 1
+                                continue
+                        req = urllib.request.Request(
+                            slide["url"],
+                            headers={"User-Agent": _BROWSER_UA, "Referer": "https://www.instagram.com/"},
+                        )
+                        with urllib.request.urlopen(req, timeout=45) as resp:  # noqa: S310
+                            data = resp.read()
+                            if data and "text/html" not in (resp.headers.get("Content-Type") or "").lower():
+                                out_path.write_bytes(data)
+                                saved += 1
+                    return saved
+
+                saved_count = await run_in_threadpool(_save_direct_slides)
+                if saved_count > 0:
+                    return StrategyOutcome(success=True, used_gallery_engine=len(slides) > 1)
+            except Exception:
+                pass
         return outcome
 
     async def _download_facebook_job(
