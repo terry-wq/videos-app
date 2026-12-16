@@ -371,10 +371,13 @@ def _run_subprocess_capture(
         return -1, "", "Tiempo de espera agotado al consultar la vista previa."
 
 
-def _build_proxy_url(raw_url: str | None) -> str | None:
+def _build_proxy_url(raw_url: str | None, referer: str | None = None) -> str | None:
     if not raw_url or not (raw_url.startswith("http://") or raw_url.startswith("https://")):
         return None
-    return f"/api/preview-proxy?url={quote(raw_url, safe='')}"
+    proxy = f"/api/preview-proxy?url={quote(raw_url, safe='')}"
+    if referer and (referer.startswith("http://") or referer.startswith("https://")):
+        proxy += f"&ref={quote(referer, safe='')}"
+    return proxy
 
 
 class DownloaderStrategy(ABC):
@@ -1177,16 +1180,13 @@ class MediaDownloaderService:
         title = str(info.get("title") or "Contenido multimedia")
         uploader = info.get("uploader") or info.get("channel") or info.get("uploader_id")
         duration = info.get("duration")
-        thumb = _build_proxy_url(info.get("thumbnail"))
+        referer = str(info.get("webpage_url") or url_str)
+        thumb = _build_proxy_url(info.get("thumbnail"), referer)
         direct_video = None
-        if (
-            isinstance(info.get("url"), str)
-            and info.get("ext") in {"mp4", "webm"}
-            and info.get("protocol") in {None, "http", "https"}
-        ):
-            direct_video = _build_proxy_url(info.get("url"))
-        elif isinstance(info.get("formats"), list):
-            for fmt in reversed(info["formats"]):
+        if isinstance(info.get("formats"), list):
+            mp4_candidates = [
+                fmt
+                for fmt in info["formats"]
                 if (
                     isinstance(fmt, dict)
                     and fmt.get("ext") == "mp4"
@@ -1194,9 +1194,29 @@ class MediaDownloaderService:
                     and fmt.get("acodec") not in {None, "none"}
                     and fmt.get("protocol") in {"http", "https"}
                     and isinstance(fmt.get("url"), str)
-                ):
-                    direct_video = _build_proxy_url(fmt["url"])
-                    break
+                )
+            ]
+            if mp4_candidates:
+                sd_candidates = [
+                    fmt
+                    for fmt in mp4_candidates
+                    if isinstance(fmt.get("height"), (int, float)) and fmt["height"] <= 720
+                ]
+                if sd_candidates:
+                    chosen = max(sd_candidates, key=lambda f: float(f.get("height") or 0))
+                else:
+                    chosen = min(
+                        mp4_candidates,
+                        key=lambda f: float(f.get("height") or 99999),
+                    )
+                direct_video = _build_proxy_url(chosen["url"], referer)
+        if (
+            direct_video is None
+            and isinstance(info.get("url"), str)
+            and info.get("ext") in {"mp4", "webm"}
+            and info.get("protocol") in {None, "http", "https"}
+        ):
+            direct_video = _build_proxy_url(info.get("url"), referer)
 
         items = [
             PreviewMediaItem(
