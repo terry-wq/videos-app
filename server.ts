@@ -421,6 +421,7 @@ interface DirectDownloadItem {
   contentLength?: number;
   audioContentLength?: number;
   progressiveFallbackUrl?: string;
+  hlsFallbackUrl?: string;
   qualityVariants?: QualityVariant[];
 }
 
@@ -560,6 +561,11 @@ async function inspectXTwitter(urlStr: string): Promise<InspectedMedia | null> {
                   })
                   .map(({ quality: q, url: u }: any) => ({ quality: q, url: u }))
               : undefined;
+            const hlsVariant = Array.isArray(v.variants)
+              ? v.variants.find(
+                  (vr: any) => vr?.content_type === 'application/x-mpegURL' && typeof vr.url === 'string'
+                )
+              : null;
             const previewVidUrl = variants?.[variants.length > 1 ? 1 : 0]?.url || v.url;
             items.push({
               media_type: 'video',
@@ -571,6 +577,7 @@ async function inspectXTwitter(urlStr: string): Promise<InspectedMedia | null> {
               mediaType: 'video',
               ext: '.mp4',
               kind: 'direct',
+              hlsFallbackUrl: hlsVariant ? String(hlsVariant.url) : undefined,
               qualityVariants: variants?.length ? variants : undefined,
             });
           }
@@ -3556,14 +3563,56 @@ async function downloadXTwitterJobItem(ctx: PlatformDownloadContext): Promise<Do
   }
 
   const tmpRaw = path.join(jobDir, `.x_raw_${index}_${Date.now()}.mp4`);
+  const tryHlsFallback = async (): Promise<DownloadedFileInfo> => {
+    const hlsFilename = `${stem}_${index + 1}.mp4`;
+    const workDir = path.join(jobDir, `.x_hls_${index}_${Date.now()}`);
+    await downloadHlsWithConcurrentSegments({
+      hlsUrl: item.hlsFallbackUrl!,
+      targetFile,
+      workDir,
+      referer: 'https://x.com/',
+      userAgent: BROWSER_UA,
+      isAudio: false,
+      durationSeconds,
+      onProgress: (pct, msg) => updateJob({ progress_percent: pct, status_message: msg }),
+    });
+    return buildSavedFileInfo(jobId, hlsFilename, fs.statSync(targetFile).size, 'video');
+  };
+
+  let preferHlsEarly = false;
+  if (item.hlsFallbackUrl) {
+    try {
+      const headRes = await fetchWithHeaderTimeout(targetUrl, { method: 'HEAD', headers: { 'User-Agent': BROWSER_UA } }, 8000);
+      const cl = Number(headRes.headers.get('content-length') || 0);
+      if (cl > 950_000_000) {
+        preferHlsEarly = true;
+      }
+    } catch {
+      // Continuar con descarga directa si HEAD no responde
+    }
+  }
+
+  if (preferHlsEarly && item.hlsFallbackUrl) {
+    updateJob({ progress_percent: 18, status_message: 'Video grande de X: descargando segmentos HLS estables...' });
+    return tryHlsFallback();
+  }
+
   try {
     updateJob({ progress_percent: 20, status_message: 'Descargando video de X...' });
-    await downloadStreamToFile(targetUrl, tmpRaw, { 'User-Agent': BROWSER_UA }, 45000, (done, totalBytes) => {
-      if (totalBytes > 0) {
-        const pct = Math.min(82, Math.max(20, Math.round(20 + (done / totalBytes) * 62)));
-        updateJob({ progress_percent: pct, status_message: `Descargando video de X (${pct}%)...` });
+    try {
+      await downloadStreamToFile(targetUrl, tmpRaw, { 'User-Agent': BROWSER_UA }, 45000, (done, totalBytes) => {
+        if (totalBytes > 0) {
+          const pct = Math.min(82, Math.max(20, Math.round(20 + (done / totalBytes) * 62)));
+          updateJob({ progress_percent: pct, status_message: `Descargando video de X (${pct}%)...` });
+        }
+      });
+    } catch (directErr) {
+      if (item.hlsFallbackUrl) {
+        updateJob({ progress_percent: 22, status_message: 'Cambiando a descarga segmentada HLS de X...' });
+        return await tryHlsFallback();
       }
-    });
+      throw directErr;
+    }
     updateJob({ progress_percent: 85, status_message: 'Optimizando video de X...' });
     await ensureBrowserPlayableMp4(tmpRaw, targetFile, durationSeconds, (ffPct) => {
       updateJob({

@@ -899,7 +899,9 @@ def _append_site_headers(cmd: list[str], url: str, browser: BrowserType) -> None
 class YtDlpStrategy(DownloaderStrategy):
     """Estrategia principal de video y audio con configuración independiente por plataforma."""
 
-    def _build_base_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+    def _build_base_command(
+        self, url: str, target_dir: Path, request: DownloadRequest, *, prefer_hls: bool = False
+    ) -> list[str]:
         ffmpeg_available = shutil.which("ffmpeg") is not None
         output_template = "%(title).100B [%(id)s].%(ext)s"
 
@@ -914,7 +916,7 @@ class YtDlpStrategy(DownloaderStrategy):
             "--continue",
             "--restrict-filenames",
             "--concurrent-fragments",
-            "4",
+            "6",
             "--retries",
             "15",
             "--fragment-retries",
@@ -941,16 +943,26 @@ class YtDlpStrategy(DownloaderStrategy):
 
         if request.mode == DownloadMode.AUDIO:
             if ffmpeg_available:
-                cmd.extend(["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"])
+                fmt = "ba[protocol*=m3u8]/ba/b" if prefer_hls else "ba/b"
+                cmd.extend(["-f", fmt, "-x", "--audio-format", "mp3", "--audio-quality", "0"])
             else:
                 cmd.extend(["-f", "ba[ext=m4a]/ba/b"])
         else:
             if ffmpeg_available:
                 if request.quality == QualityOption.BEST:
-                    fmt = "bv*+ba/b"
+                    fmt = (
+                        "bv*[protocol*=m3u8]+ba[protocol*=m3u8]/b[protocol*=m3u8]/bv*+ba/b"
+                        if prefer_hls
+                        else "bv*+ba/b"
+                    )
                 else:
                     height = request.quality.value
-                    fmt = f"bv*[height<={height}]+ba/b[height<={height}]/b"
+                    fmt = (
+                        f"bv*[height<={height}][protocol*=m3u8]+ba[protocol*=m3u8]"
+                        f"/b[height<={height}][protocol*=m3u8]/bv*[height<={height}]+ba/b[height<={height}]/b"
+                        if prefer_hls
+                        else f"bv*[height<={height}]+ba/b[height<={height}]/b"
+                    )
                 cmd.extend(["-f", fmt, "-S", "vcodec:h264,res,acodec:m4a", "--merge-output-format", "mp4"])
             else:
                 if request.quality == QualityOption.BEST:
@@ -1001,9 +1013,11 @@ class YtDlpStrategy(DownloaderStrategy):
         cmd.extend(["--", url])
         return cmd
 
-    def _build_x_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
-        """Construye el comando específico para X (Twitter)."""
-        cmd = self._build_base_command(url, target_dir, request)
+    def _build_x_command(
+        self, url: str, target_dir: Path, request: DownloadRequest, *, prefer_hls: bool = True
+    ) -> list[str]:
+        """Construye el comando específico para X priorizando segmentos HLS (.m3u8) estables en archivos grandes."""
+        cmd = self._build_base_command(url, target_dir, request, prefer_hls=prefer_hls)
         cmd.extend(["--", url])
         return cmd
 
@@ -1013,9 +1027,15 @@ class YtDlpStrategy(DownloaderStrategy):
         cmd.extend(["--", url])
         return cmd
 
-    def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+    def _build_command(
+        self, url: str, target_dir: Path, request: DownloadRequest, *, prefer_hls: bool | None = None
+    ) -> list[str]:
         platform = detect_platform_name(url)
         if platform == "YouTube":
+            if prefer_hls is True:
+                cmd = self._build_base_command(url, target_dir, request, prefer_hls=True)
+                cmd.extend(["--", url])
+                return cmd
             return self._build_youtube_command(url, target_dir, request)
         if platform == "Instagram":
             return self._build_instagram_command(url, target_dir, request)
@@ -1026,10 +1046,10 @@ class YtDlpStrategy(DownloaderStrategy):
         if platform == "TikTok":
             return self._build_tiktok_command(url, target_dir, request)
         if platform == "X (Twitter)":
-            return self._build_x_command(url, target_dir, request)
+            return self._build_x_command(url, target_dir, request, prefer_hls=True if prefer_hls is None else prefer_hls)
         if platform == "Reddit":
             return self._build_reddit_command(url, target_dir, request)
-        cmd = self._build_base_command(url, target_dir, request)
+        cmd = self._build_base_command(url, target_dir, request, prefer_hls=bool(prefer_hls))
         cmd.extend(["--", url])
         return cmd
 
@@ -1076,6 +1096,36 @@ class YtDlpStrategy(DownloaderStrategy):
             return_code, combined_log = await run_in_threadpool(
                 lambda: _run_subprocess_streaming(fallback_cmd, _handle_line, watch_dir=target_dir)
             )
+
+        # Si una descarga directa (no HLS) falló por timeout de lectura/conexión en archivos muy pesados,
+        # limpiar .part corruptos y cambiar automáticamente a segmentos HLS (.m3u8) si la plataforma los ofrece.
+        low_log = combined_log.lower()
+        already_hls = any("protocol*=m3u8" in str(arg) for arg in cmd)
+        network_stall = any(
+            tok in low_log
+            for tok in ("read timed out", "timed out", "incompleteread", "giving up after", "inactividad")
+        )
+        if (
+            return_code != 0
+            and not already_hls
+            and network_stall
+            and shutil.which("ffmpeg") is not None
+            and detect_cookie_lock_warning(combined_log, request.browser) is None
+        ):
+            for leftover in target_dir.glob("*"):
+                if leftover.is_file() and leftover.suffix.lower() in _TEMP_EXTS:
+                    leftover.unlink(missing_ok=True)
+            stage_state["stage"] = "Reintento segmentado HLS (.m3u8)"
+            on_progress(15.0, "Cambiando a descarga segmentada estable (HLS)...")
+            hls_cmd = self._build_command(url, target_dir, request, prefer_hls=True)
+            rc_hls, log_hls = await run_in_threadpool(
+                lambda: _run_subprocess_streaming(hls_cmd, _handle_line, watch_dir=target_dir)
+            )
+            if rc_hls == 0:
+                return_code = 0
+                combined_log = log_hls
+            else:
+                combined_log = f"{combined_log}\n--- Reintento HLS ---\n{log_hls}".strip()
 
         cookie_warning = detect_cookie_lock_warning(combined_log, request.browser)
         if return_code == 0:
@@ -2198,8 +2248,107 @@ class MediaDownloaderService:
     async def _download_x_job(
         self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
     ) -> StrategyOutcome:
-        """Método independiente de descarga para X (Twitter)."""
-        return await self._download_generic_job(job_id, url_str, job_dir, request, progress_cb)
+        """Método independiente de descarga para X (Twitter) con respaldo HLS directo via fxtwitter."""
+        outcome = await self._download_generic_job(job_id, url_str, job_dir, request, progress_cb)
+        preliminary_files = self._collect_and_sanitize_files(job_id, job_dir)
+        if (not outcome.success or not preliminary_files) and outcome.cookie_warning is None and shutil.which("ffmpeg"):
+            x_match = re.search(
+                r"(?:twitter\.com|x\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com)/(?:i/web|([^/]+))/status/(\d+)",
+                url_str,
+                re.IGNORECASE,
+            )
+            if x_match:
+                screen = x_match.group(1) or "i"
+                tid = x_match.group(2)
+                try:
+                    progress_cb(20.0, "Consultando flujo HLS directo de X...")
+                    api_raw = await run_in_threadpool(
+                        _fetch_text, f"https://api.fxtwitter.com/{screen}/status/{tid}", _BROWSER_UA, 12
+                    )
+                    data = json.loads(api_raw)
+                    tweet = data.get("tweet") or {}
+                    media_src = tweet.get("media") or (tweet.get("quote") or {}).get("media") or {}
+                    videos = media_src.get("videos") or []
+                    hls_url = None
+                    dur = None
+                    for v in videos:
+                        if isinstance(v, dict):
+                            dur = v.get("duration") or dur
+                            for vr in v.get("variants") or []:
+                                if isinstance(vr, dict) and vr.get("content_type") == "application/x-mpegURL" and vr.get("url"):
+                                    hls_url = str(vr["url"])
+                                    break
+                        if hls_url:
+                            break
+                    if hls_url:
+                        is_audio = request.mode == DownloadMode.AUDIO
+                        ext = ".mp3" if is_audio else ".mp4"
+                        title_raw = str(tweet.get("text") or f"x_video_{tid}")[:100]
+                        out_name = sanitize_filename(f"{title_raw}{ext}", fallback_stem=f"x_{tid}")
+                        out_path = job_dir / out_name
+                        ff_cmd = [
+                            "ffmpeg",
+                            "-y",
+                            "-reconnect",
+                            "1",
+                            "-reconnect_streamed",
+                            "1",
+                            "-reconnect_delay_max",
+                            "3",
+                            "-rw_timeout",
+                            "30000000",
+                            "-user_agent",
+                            _BROWSER_UA,
+                            "-i",
+                            hls_url,
+                        ]
+                        if is_audio:
+                            ff_cmd.extend(["-vn", "-c:a", "libmp3lame", "-q:a", "2", str(out_path)])
+                        else:
+                            ff_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_path)])
+
+                        def _on_xff(line: str) -> None:
+                            tm = re.search(r"time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)", line)
+                            if tm and isinstance(dur, (int, float)) and dur > 0:
+                                secs = int(tm.group(1)) * 3600 + int(tm.group(2)) * 60 + float(tm.group(3))
+                                pct = min(97.0, max(25.0, 25.0 + (secs / dur) * 72.0))
+                                progress_cb(pct, f"Descargando segmentos HLS de X ({pct:.0f}%)...")
+
+                        progress_cb(25.0, "Descargando segmentos HLS de X...")
+                        ff_rc, ff_log = await run_in_threadpool(
+                            lambda: _run_subprocess_streaming(ff_cmd, _on_xff, watch_dir=job_dir)
+                        )
+                        if ff_rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
+                            return StrategyOutcome(success=True, used_gallery_engine=False, stdout_log=ff_log)
+                        combined = f"{outcome.stderr_log}\n--- Respaldo HLS X (rc={ff_rc}) ---\n{ff_log}".strip()
+                        return StrategyOutcome(
+                            success=False,
+                            used_gallery_engine=False,
+                            stderr_log=combined,
+                            cookie_warning=outcome.cookie_warning,
+                            error_info=translate_error_for_human(
+                                combined,
+                                request.browser,
+                                platform="X (Twitter)",
+                                stage="Respaldo HLS directo de X",
+                                return_code=ff_rc,
+                            ),
+                        )
+                except Exception as x_dl_exc:
+                    err_log = f"{outcome.stderr_log}\nRespaldo HLS X: {x_dl_exc}".strip()
+                    return StrategyOutcome(
+                        success=False,
+                        used_gallery_engine=False,
+                        stderr_log=err_log,
+                        cookie_warning=outcome.cookie_warning,
+                        error_info=translate_error_for_human(
+                            err_log,
+                            request.browser,
+                            platform="X (Twitter)",
+                            stage="Respaldo HLS directo de X",
+                        ),
+                    )
+        return outcome
 
     async def _download_reddit_job(
         self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
