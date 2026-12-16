@@ -183,7 +183,14 @@
     ) {
       return "X (Twitter)";
     }
-    if (lower.includes("instagram.com") || lower.includes("ddinstagram.com")) return "Instagram";
+    if (
+      lower.includes("instagram.com") ||
+      lower.includes("ddinstagram.com") ||
+      lower.includes("kkinstagram.com") ||
+      lower.includes("eeinstagram.com")
+    ) {
+      return "Instagram";
+    }
     if (lower.includes("facebook.com") || lower.includes("fb.watch") || lower.includes("fb.com")) {
       return "Facebook";
     }
@@ -240,6 +247,7 @@
    */
   async function apiFetch(url, options = {}) {
     const response = await fetch(url, {
+      cache: "no-store",
       headers: { "Content-Type": "application/json", ...(options.headers || {}) },
       ...options,
     });
@@ -365,13 +373,32 @@
       }
       const isHls = videoUrl.includes("/api/hls-proxy") || /\.m3u8(\?|$)/i.test(videoUrl);
       const mp4Fallback = videoUrl.replace("/api/hls-proxy?", "/api/hls-preview?");
+      let fallbackTried = false;
+      els.previewVideoEl.onerror = () => {
+        if (isHls && !fallbackTried) {
+          fallbackTried = true;
+          destroyPreviewHls();
+          els.previewVideoEl.preload = "auto";
+          els.previewVideoEl.src = mp4Fallback;
+          els.previewVideoEl.load();
+          return;
+        }
+        els.previewVideoEl.classList.add("hidden");
+        if (preview.thumbnail_url && preview.thumbnail_url.startsWith("/api/")) {
+          els.previewThumbImg.src = preview.thumbnail_url;
+          els.previewThumbImg.classList.remove("hidden");
+        } else {
+          els.previewFallbackLabel.classList.remove("hidden");
+        }
+      };
       // @ts-ignore Hls loaded globally via CDN
       const HlsLib = window.Hls;
       if (isHls && HlsLib && HlsLib.isSupported()) {
         const hls = new HlsLib({ enableWorker: false, lowLatencyMode: false });
         previewHlsInstance = hls;
         hls.on(HlsLib.Events.ERROR, (/** @type {any} */ _ev, /** @type {any} */ data) => {
-          if (data && data.fatal) {
+          if (data && data.fatal && !fallbackTried) {
+            fallbackTried = true;
             destroyPreviewHls();
             els.previewVideoEl.preload = "auto";
             els.previewVideoEl.src = mp4Fallback;
@@ -381,6 +408,7 @@
         hls.loadSource(videoUrl);
         hls.attachMedia(els.previewVideoEl);
       } else if (isHls && !els.previewVideoEl.canPlayType("application/vnd.apple.mpegurl")) {
+        fallbackTried = true;
         els.previewVideoEl.preload = "auto";
         els.previewVideoEl.src = mp4Fallback;
       } else {
@@ -467,8 +495,11 @@
   function setSubmitting(busy) {
     els.btnSubmit.disabled = busy;
     els.btnConfirmPreview.disabled = busy;
-    els.submitLabel.textContent = busy ? "Guardando..." : "Descargar";
+    els.submitLabel.textContent = busy ? "Iniciando..." : "Descargar";
   }
+
+  /** @type {Map<string, string>} */
+  const prevJobStatuses = new Map();
 
   /**
    * @param {string} jobId
@@ -476,40 +507,59 @@
   function startPolling(jobId) {
     if (state.pollTimer !== null) {
       window.clearInterval(state.pollTimer);
+      state.pollTimer = null;
     }
     state.activeJobId = jobId;
 
     const poll = async () => {
       try {
-        const job = await apiFetch(`/api/downloads/${encodeURIComponent(jobId)}`);
-        renderActiveJob(job);
+        const data = await apiFetch("/api/history");
+        /** @type {Array<any>} */
+        const items = Array.isArray(data.items) ? data.items : [];
+        state.collections = Array.isArray(data.collections) ? data.collections : [];
 
-        if (job.status === "completed" || job.status === "failed") {
-          if (state.pollTimer !== null) {
-            window.clearInterval(state.pollTimer);
-            state.pollTimer = null;
+        for (const item of items) {
+          const prev = prevJobStatuses.get(item.job_id);
+          if (prev === "queued" || prev === "running") {
+            if (item.status === "completed") {
+              showToast("Descarga lista. Ya puedes verla aquí o guardarla en tu dispositivo.", "success");
+            } else if (item.status === "failed" && item.error_info) {
+              showToast(item.error_info.summary, "error");
+            }
           }
-          setSubmitting(false);
-          await loadHistory();
+          prevJobStatuses.set(item.job_id, item.status);
+        }
 
-          if (job.status === "completed") {
-            showToast("Descarga lista. Ya puedes verla aquí o guardarla en tu dispositivo.", "success");
-          } else if (job.error_info) {
-            showToast(job.error_info.summary, "error");
-          }
+        state.historyItems = items;
+        syncCollectionSelects();
+        renderHistory();
+        renderCollectionsView();
+
+        const currentJob =
+          items.find((it) => it.job_id === state.activeJobId) ||
+          items.find((it) => it.status === "queued" || it.status === "running") ||
+          null;
+        if (currentJob) {
+          state.activeJobId = currentJob.job_id;
+          renderActiveJob(currentJob);
+        }
+
+        const stillActive = items.some((it) => it.status === "queued" || it.status === "running");
+        if (!stillActive && state.pollTimer !== null) {
+          window.clearInterval(state.pollTimer);
+          state.pollTimer = null;
         }
       } catch (err) {
         if (state.pollTimer !== null) {
           window.clearInterval(state.pollTimer);
           state.pollTimer = null;
         }
-        setSubmitting(false);
         showToast(err instanceof Error ? err.message : "No se pudo consultar el avance.", "error");
       }
     };
 
     void poll();
-    state.pollTimer = window.setInterval(poll, 900);
+    state.pollTimer = window.setInterval(poll, 850);
   }
 
   /**
@@ -534,12 +584,29 @@
     els.modalDownloadBtn.download = file.filename;
     els.modalBody.replaceChildren();
 
+    /** @param {string} reasonText */
+    const showModalFallback = (reasonText) => {
+      els.modalBody.replaceChildren();
+      const box = document.createElement("div");
+      box.className = "max-w-md rounded-2xl border border-rose-500/30 bg-slate-900 p-6 text-center space-y-3";
+      const p1 = document.createElement("p");
+      p1.className = "text-sm font-semibold text-rose-200";
+      p1.textContent = reasonText;
+      const p2 = document.createElement("p");
+      p2.className = "text-xs text-slate-400";
+      p2.textContent = "Usa el botón Descargar para guardarlo directamente en tu dispositivo.";
+      box.append(p1, p2);
+      els.modalBody.appendChild(box);
+    };
+
     if (file.media_type === "video") {
       const video = document.createElement("video");
       video.src = safeStreamUrl;
       video.controls = true;
       video.autoplay = true;
       video.playsInline = true;
+      video.preload = "auto";
+      video.onerror = () => showModalFallback("No se pudo reproducir este video dentro del navegador.");
       video.className = "max-h-[72dvh] w-full rounded-xl bg-black";
       els.modalBody.appendChild(video);
     } else if (file.media_type === "audio") {
@@ -552,6 +619,7 @@
       audio.src = safeStreamUrl;
       audio.controls = true;
       audio.autoplay = true;
+      audio.onerror = () => showModalFallback("No se pudo reproducir esta pista de audio aquí.");
       audio.className = "w-full";
       box.append(label, audio);
       els.modalBody.appendChild(box);
@@ -559,13 +627,11 @@
       const img = document.createElement("img");
       img.src = safeStreamUrl;
       img.alt = file.filename;
+      img.onerror = () => showModalFallback("No se pudo mostrar la imagen en el visor.");
       img.className = "max-h-[74dvh] max-w-full rounded-xl object-contain";
       els.modalBody.appendChild(img);
     } else {
-      const msg = document.createElement("p");
-      msg.className = "text-sm text-slate-300 text-center p-6";
-      msg.textContent = "Este formato no admite vista previa directa. Usa el botón Descargar.";
-      els.modalBody.appendChild(msg);
+      showModalFallback("Este formato no admite vista previa directa.");
     }
 
     els.mediaModal.classList.remove("hidden");
@@ -649,7 +715,10 @@
         thumbBtn.appendChild(img);
       } else {
         const vid = document.createElement("video");
-        vid.src = `${firstFile.stream_url}#t=0.5`;
+        vid.src = firstFile.stream_url;
+        if (item.thumbnail_url && item.thumbnail_url.startsWith("/api/")) {
+          vid.poster = item.thumbnail_url;
+        }
         vid.muted = true;
         vid.playsInline = true;
         vid.preload = "metadata";
@@ -752,6 +821,31 @@
 
     headerRow.append(leftInfo, actionRow);
     card.appendChild(headerRow);
+
+    if (item.status === "queued" || item.status === "running") {
+      const progWrap = document.createElement("div");
+      progWrap.className = "space-y-1.5 pt-1";
+      const progHead = document.createElement("div");
+      progHead.className = "flex items-center justify-between gap-2 text-xs";
+      const progMsg = document.createElement("span");
+      progMsg.className = "truncate text-slate-300";
+      progMsg.textContent = item.status_message || "Procesando...";
+      const progPct = document.createElement("span");
+      progPct.className = "font-mono-tabular font-semibold text-indigo-300 shrink-0";
+      const pctVal = Math.min(100, Math.max(0, Number(item.progress_percent || 0)));
+      progPct.textContent = `${pctVal.toFixed(1)}%`;
+      progHead.append(progMsg, progPct);
+
+      const barTrack = document.createElement("div");
+      barTrack.className = "h-1.5 w-full overflow-hidden rounded-full bg-slate-800";
+      const barFill = document.createElement("div");
+      barFill.className = "h-full rounded-full bg-indigo-500 transition-[width] duration-300";
+      barFill.style.width = `${pctVal}%`;
+      barTrack.appendChild(barFill);
+
+      progWrap.append(progHead, barTrack);
+      card.appendChild(progWrap);
+    }
 
     if (item.error_info) {
       const errBox = document.createElement("div");
@@ -1038,9 +1132,22 @@
       const data = await apiFetch("/api/history");
       state.historyItems = Array.isArray(data.items) ? data.items : [];
       state.collections = Array.isArray(data.collections) ? data.collections : [];
+      state.historyItems.forEach((it) => {
+        prevJobStatuses.set(it.job_id, it.status);
+      });
       syncCollectionSelects();
       renderHistory();
       renderCollectionsView();
+
+      const activeItem = state.historyItems.find(
+        (it) => it.status === "queued" || it.status === "running"
+      );
+      if (activeItem) {
+        renderActiveJob(activeItem);
+        if (state.pollTimer === null) {
+          startPolling(activeItem.job_id);
+        }
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "No se pudo cargar la biblioteca.", "error");
     }
@@ -1109,7 +1216,12 @@
   async function deleteHistoryEntry(jobId) {
     try {
       await apiFetch(`/api/history/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+      prevJobStatuses.delete(jobId);
       state.historyItems = state.historyItems.filter((item) => item.job_id !== jobId);
+      if (state.activeJobId === jobId) {
+        state.activeJobId = null;
+        els.activeJobPanel.classList.add("hidden");
+      }
       renderHistory();
       renderCollectionsView();
       showToast("Elemento eliminado.", "info");
@@ -1178,14 +1290,18 @@
         method: "POST",
         body: JSON.stringify(payload),
       });
+      prevJobStatuses.set(job.job_id, job.status);
+      state.historyItems = [job, ...state.historyItems.filter((it) => it.job_id !== job.job_id)];
+      renderHistory();
       renderActiveJob(job);
       if (job.cookie_warning) {
         showToast(job.cookie_warning, "warning");
       }
       startPolling(job.job_id);
     } catch (err) {
-      setSubmitting(false);
       showToast(err instanceof Error ? err.message : "No se pudo iniciar la descarga.", "error");
+    } finally {
+      setSubmitting(false);
     }
   }
 

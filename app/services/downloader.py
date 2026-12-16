@@ -118,7 +118,7 @@ def sanitize_filename(filename: str, fallback_stem: str = "archivo_multimedia") 
     suffix = re.sub(r"[^a-zA-Z0-9.]", "", raw_path.suffix)[:16]
     stem = raw_path.stem
 
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem)
+    cleaned = re.sub(r'[<>:"/\\|?*#%\x00-\x1f]', "_", stem)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
 
     if not cleaned or cleaned.upper() in _WINDOWS_RESERVED_NAMES:
@@ -743,6 +743,12 @@ class YtDlpStrategy(DownloaderStrategy):
             "--restrict-filenames",
             "--concurrent-fragments",
             "4",
+            "--retries",
+            "10",
+            "--fragment-retries",
+            "10",
+            "--socket-timeout",
+            "30",
             "--newline",
             "--no-color",
             "--paths",
@@ -765,7 +771,7 @@ class YtDlpStrategy(DownloaderStrategy):
                 else:
                     height = request.quality.value
                     fmt = f"bv*[height<={height}]+ba/b[height<={height}]/b"
-                cmd.extend(["-f", fmt, "--merge-output-format", "mp4"])
+                cmd.extend(["-f", fmt, "-S", "vcodec:h264,res,acodec:m4a", "--merge-output-format", "mp4"])
             else:
                 if request.quality == QualityOption.BEST:
                     fmt = "b[ext=mp4]/b"
@@ -809,6 +815,24 @@ class YtDlpStrategy(DownloaderStrategy):
         cmd.extend(["--", url])
         return cmd
 
+    def _build_tiktok_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando específico para TikTok priorizando H.264/AAC compatible con navegadores."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--", url])
+        return cmd
+
+    def _build_x_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando específico para X (Twitter)."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--", url])
+        return cmd
+
+    def _build_reddit_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
+        """Construye el comando específico para Reddit combinando audio y video DASH en H.264/AAC."""
+        cmd = self._build_base_command(url, target_dir, request)
+        cmd.extend(["--", url])
+        return cmd
+
     def _build_command(self, url: str, target_dir: Path, request: DownloadRequest) -> list[str]:
         platform = detect_platform_name(url)
         if platform == "YouTube":
@@ -819,6 +843,12 @@ class YtDlpStrategy(DownloaderStrategy):
             return self._build_facebook_command(url, target_dir, request)
         if platform == "Pornhub":
             return self._build_pornhub_command(url, target_dir, request)
+        if platform == "TikTok":
+            return self._build_tiktok_command(url, target_dir, request)
+        if platform == "X (Twitter)":
+            return self._build_x_command(url, target_dir, request)
+        if platform == "Reddit":
+            return self._build_reddit_command(url, target_dir, request)
         cmd = self._build_base_command(url, target_dir, request)
         cmd.extend(["--", url])
         return cmd
@@ -1448,6 +1478,87 @@ class MediaDownloaderService:
                 pass
         return gstderr
 
+    async def _inspect_facebook_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "Facebook", info)
+            except Exception:
+                pass
+        gallery_res = await self._inspect_gallery_dl_preview(url_str, "Facebook", request.browser)
+        if isinstance(gallery_res, PreviewResponse):
+            return gallery_res
+        err_info = translate_error_for_human(f"{stderr}\n{gallery_res}", request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
+
+    async def _inspect_tiktok_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "TikTok", info)
+            except Exception:
+                pass
+        err_info = translate_error_for_human(stderr, request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
+
+    async def _inspect_x_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "X (Twitter)", info)
+            except Exception:
+                pass
+        gallery_res = await self._inspect_gallery_dl_preview(url_str, "X (Twitter)", request.browser)
+        if isinstance(gallery_res, PreviewResponse):
+            return gallery_res
+        err_info = translate_error_for_human(f"{stderr}\n{gallery_res}", request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
+
+    async def _inspect_reddit_preview(self, url_str: str, request: PreviewRequest) -> PreviewResponse:
+        rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
+        if rc == 0 and stdout.strip():
+            try:
+                info = json.loads(stdout.strip().splitlines()[-1])
+                return self._build_ytdlp_preview_response(url_str, "Reddit", info)
+            except Exception:
+                pass
+        gallery_res = await self._inspect_gallery_dl_preview(url_str, "Reddit", request.browser)
+        if isinstance(gallery_res, PreviewResponse):
+            return gallery_res
+        err_info = translate_error_for_human(f"{stderr}\n{gallery_res}", request.browser)
+        self.record_log(
+            level=LogLevel.WARNING,
+            action="Vista previa fallida",
+            message=err_info.summary,
+            url=url_str,
+            error_info=err_info,
+        )
+        raise ValueError(f"{err_info.summary}. {err_info.explanation} {err_info.suggestion}")
+
     async def inspect_preview(self, request: PreviewRequest) -> PreviewResponse:
         """Obtiene metadatos y miniaturas mediante métodos independientes por plataforma."""
         url_str = str(request.url)
@@ -1457,8 +1568,16 @@ class MediaDownloaderService:
             return await self._inspect_youtube_preview(url_str, request)
         if platform == "Instagram":
             return await self._inspect_instagram_preview(url_str, request)
+        if platform == "Facebook":
+            return await self._inspect_facebook_preview(url_str, request)
         if platform == "Pornhub":
             return await self._inspect_pornhub_preview(url_str, request)
+        if platform == "TikTok":
+            return await self._inspect_tiktok_preview(url_str, request)
+        if platform == "X (Twitter)":
+            return await self._inspect_x_preview(url_str, request)
+        if platform == "Reddit":
+            return await self._inspect_reddit_preview(url_str, request)
 
         rc, stdout, stderr = await self._run_ytdlp_preview_json(url_str, request.browser)
         if rc == 0 and stdout.strip():
@@ -1743,12 +1862,10 @@ class MediaDownloaderService:
                     ff_cmd = [
                         "ffmpeg",
                         "-y",
-                        "-reconnect",
-                        "1",
-                        "-reconnect_streamed",
-                        "1",
-                        "-reconnect_delay_max",
-                        "3",
+                        "-http_persistent",
+                        "0",
+                        "-rw_timeout",
+                        "15000000",
                         "-user_agent",
                         _BROWSER_UA,
                         "-headers",
@@ -1793,6 +1910,24 @@ class MediaDownloaderService:
             outcome = await self._gallery_dl.execute(url_str, job_dir, request, progress_cb)
         return outcome
 
+    async def _download_tiktok_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para TikTok."""
+        return await self._yt_dlp.execute(url_str, job_dir, request, progress_cb)
+
+    async def _download_x_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para X (Twitter)."""
+        return await self._download_generic_job(job_id, url_str, job_dir, request, progress_cb)
+
+    async def _download_reddit_job(
+        self, job_id: str, url_str: str, job_dir: Path, request: DownloadRequest, progress_cb: Callable[[float, str], None]
+    ) -> StrategyOutcome:
+        """Método independiente de descarga para Reddit."""
+        return await self._download_generic_job(job_id, url_str, job_dir, request, progress_cb)
+
     async def process_job(self, job_id: str, request: DownloadRequest) -> None:
         """Orquesta la descarga delegando en el método independiente de cada plataforma."""
         job_dir = ensure_downloads_dir() / job_id
@@ -1819,6 +1954,12 @@ class MediaDownloaderService:
             outcome = await self._download_facebook_job(job_id, url_str, job_dir, request, _progress_cb)
         elif platform == "Pornhub":
             outcome = await self._download_pornhub_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "TikTok":
+            outcome = await self._download_tiktok_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "X (Twitter)":
+            outcome = await self._download_x_job(job_id, url_str, job_dir, request, _progress_cb)
+        elif platform == "Reddit":
+            outcome = await self._download_reddit_job(job_id, url_str, job_dir, request, _progress_cb)
         else:
             outcome = await self._download_generic_job(job_id, url_str, job_dir, request, _progress_cb)
 

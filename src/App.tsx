@@ -163,7 +163,14 @@ function detectPlatform(rawUrl: string): string {
   ) {
     return 'X (Twitter)';
   }
-  if (lower.includes('instagram.com') || lower.includes('ddinstagram.com')) return 'Instagram';
+  if (
+    lower.includes('instagram.com') ||
+    lower.includes('ddinstagram.com') ||
+    lower.includes('kkinstagram.com') ||
+    lower.includes('eeinstagram.com')
+  ) {
+    return 'Instagram';
+  }
   if (lower.includes('facebook.com') || lower.includes('fb.watch') || lower.includes('fb.com')) {
     return 'Facebook';
   }
@@ -185,19 +192,35 @@ function HlsVideoPlayer({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [failed, setFailed] = useState(false);
+  const [buffering, setBuffering] = useState(true);
 
   useEffect(() => {
     setFailed(false);
+    setBuffering(true);
     const video = videoRef.current;
     if (!video || !src) return;
+
+    const markReady = () => setBuffering(false);
+    const markWaiting = () => setBuffering(true);
+    video.addEventListener('loadeddata', markReady);
+    video.addEventListener('canplay', markReady);
+    video.addEventListener('playing', markReady);
+    video.addEventListener('waiting', markWaiting);
 
     const isHls = src.includes('/api/hls-proxy') || /\.m3u8(\?|$)/i.test(src);
     if (!isHls) {
       video.preload = 'metadata';
       video.src = src;
-      const handleDirectErr = () => setFailed(true);
+      const handleDirectErr = () => {
+        setBuffering(false);
+        setFailed(true);
+      };
       video.addEventListener('error', handleDirectErr);
       return () => {
+        video.removeEventListener('loadeddata', markReady);
+        video.removeEventListener('canplay', markReady);
+        video.removeEventListener('playing', markReady);
+        video.removeEventListener('waiting', markWaiting);
         video.removeEventListener('error', handleDirectErr);
       };
     }
@@ -224,6 +247,7 @@ function HlsVideoPlayer({
       if (!fallbackActive) {
         activateMp4Fallback();
       } else {
+        setBuffering(false);
         setFailed(true);
       }
     };
@@ -240,7 +264,7 @@ function HlsVideoPlayer({
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverAttempts < 1) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRecoverAttempts < 2) {
           networkRecoverAttempts += 1;
           hls.startLoad();
           return;
@@ -257,6 +281,10 @@ function HlsVideoPlayer({
       hls.attachMedia(video);
 
       return () => {
+        video.removeEventListener('loadeddata', markReady);
+        video.removeEventListener('canplay', markReady);
+        video.removeEventListener('playing', markReady);
+        video.removeEventListener('waiting', markWaiting);
         video.removeEventListener('error', onVideoError);
         if (hlsInstance) {
           hlsInstance.destroy();
@@ -268,34 +296,64 @@ function HlsVideoPlayer({
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = src;
       return () => {
+        video.removeEventListener('loadeddata', markReady);
+        video.removeEventListener('canplay', markReady);
+        video.removeEventListener('playing', markReady);
+        video.removeEventListener('waiting', markWaiting);
         video.removeEventListener('error', onVideoError);
       };
     }
 
     activateMp4Fallback();
     return () => {
+      video.removeEventListener('loadeddata', markReady);
+      video.removeEventListener('canplay', markReady);
+      video.removeEventListener('playing', markReady);
+      video.removeEventListener('waiting', markWaiting);
       video.removeEventListener('error', onVideoError);
     };
   }, [src]);
 
-  if (failed && poster) {
-    return <img src={poster} alt="Miniatura de vista previa" className="h-full w-full object-cover" />;
+  if (failed) {
+    if (poster) {
+      return (
+        <div className="relative h-full w-full">
+          <img src={poster} alt="Miniatura de vista previa" className="h-full w-full object-cover" />
+          <span className="absolute bottom-1.5 left-1.5 right-1.5 rounded-md bg-slate-950/85 px-2 py-1 text-[10px] text-slate-200 text-center">
+            Vista previa interactiva no disponible en el navegador; aún puedes descargarlo.
+          </span>
+        </div>
+      );
+    }
+    return (
+      <div className="flex h-full w-full items-center justify-center p-3 text-center text-xs text-slate-400">
+        No se pudo reproducir la vista previa directamente, pero puedes intentar descargarlo.
+      </div>
+    );
   }
 
   return (
-    <video
-      ref={videoRef}
-      poster={poster}
-      controls
-      playsInline
-      preload="auto"
-      className={className}
-    />
+    <div className="relative h-full w-full">
+      <video
+        ref={videoRef}
+        poster={poster}
+        controls
+        playsInline
+        preload="metadata"
+        className={className}
+      />
+      {buffering && (
+        <span className="pointer-events-none absolute top-2 left-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-[10px] font-medium text-slate-200">
+          Cargando vista previa...
+        </span>
+      )}
+    </div>
   );
 }
 
 async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(url, {
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
@@ -354,10 +412,21 @@ export default function App() {
 
   // Reproductor multimedia en tiempo real
   const [playerFile, setPlayerFile] = useState<DownloadedFileInfo | null>(null);
+  const [playerError, setPlayerError] = useState<string | null>(null);
 
-  // Toast
+  useEffect(() => {
+    setPlayerError(null);
+  }, [playerFile]);
+
+  // Toast y sincronización de estado en vivo
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'success' | 'warning' | 'error' } | null>(null);
-  const pollRef = useRef<number | null>(null);
+  const activeJobIdRef = useRef<string | null>(null);
+  const prevJobStatusesRef = useRef<Map<string, DownloadJob['status']>>(new Map());
+  const previewReqIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    activeJobIdRef.current = activeJob?.job_id ?? null;
+  }, [activeJob]);
 
   const showToast = useCallback(
     (msg: string, tone: 'info' | 'success' | 'warning' | 'error' = 'info') => {
@@ -369,15 +438,53 @@ export default function App() {
     []
   );
 
+  const syncJobsFromServer = useCallback(
+    async (notifyTransitions: boolean) => {
+      try {
+        const data = await apiRequest<{ items: DownloadJob[]; collections: CollectionItem[] }>('/api/history');
+        const items = Array.isArray(data.items) ? data.items : [];
+        const cols = Array.isArray(data.collections) ? data.collections : [];
+
+        if (notifyTransitions) {
+          for (const item of items) {
+            const prevStatus = prevJobStatusesRef.current.get(item.job_id);
+            if (prevStatus === 'queued' || prevStatus === 'running') {
+              if (item.status === 'completed') {
+                showToast('Contenido listo para ver aquí o descargar a tu dispositivo.', 'success');
+              } else if (item.status === 'failed' && item.error_info) {
+                showToast(item.error_info.summary, 'error');
+              }
+            }
+          }
+        }
+
+        const nextStatusMap = new Map<string, DownloadJob['status']>();
+        for (const item of items) {
+          nextStatusMap.set(item.job_id, item.status);
+        }
+        prevJobStatusesRef.current = nextStatusMap;
+
+        setHistoryItems(items);
+        setCollections(cols);
+
+        const pinnedId = activeJobIdRef.current;
+        const pinnedMatch = pinnedId ? items.find((it) => it.job_id === pinnedId) || null : null;
+        const firstRunning = items.find((it) => it.status === 'queued' || it.status === 'running') || null;
+        if (pinnedMatch) {
+          setActiveJob(pinnedMatch);
+        } else if (firstRunning) {
+          setActiveJob(firstRunning);
+        }
+      } catch {
+        // Silencio ante error transitorio de red durante sondeo
+      }
+    },
+    [showToast]
+  );
+
   const loadHistory = useCallback(async () => {
-    try {
-      const data = await apiRequest<{ items: DownloadJob[]; collections: CollectionItem[] }>('/api/history');
-      setHistoryItems(Array.isArray(data.items) ? data.items : []);
-      setCollections(Array.isArray(data.collections) ? data.collections : []);
-    } catch {
-      // Silencio inicial si falla carga puntual
-    }
-  }, []);
+    await syncJobsFromServer(false);
+  }, [syncJobsFromServer]);
 
   const loadLogs = useCallback(async () => {
     try {
@@ -390,57 +497,30 @@ export default function App() {
 
   useEffect(() => {
     void loadHistory();
-    return () => {
-      if (pollRef.current !== null) window.clearInterval(pollRef.current);
-    };
   }, [loadHistory]);
+
+  const hasActiveJobs = useMemo(
+    () =>
+      historyItems.some((it) => it.status === 'queued' || it.status === 'running') ||
+      (activeJob !== null && (activeJob.status === 'queued' || activeJob.status === 'running')),
+    [historyItems, activeJob]
+  );
+
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const timer = window.setInterval(() => {
+      void syncJobsFromServer(true);
+    }, 850);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasActiveJobs, syncJobsFromServer]);
 
   useEffect(() => {
     if (view === 'logs') {
       void loadLogs();
     }
   }, [view, loadLogs]);
-
-  const startPollingJob = useCallback(
-    (jobId: string) => {
-      if (pollRef.current !== null) {
-        window.clearInterval(pollRef.current);
-      }
-
-      const poll = async () => {
-        try {
-          const job = await apiRequest<DownloadJob>(`/api/downloads/${encodeURIComponent(jobId)}`);
-          setActiveJob(job);
-
-          if (job.status === 'completed' || job.status === 'failed') {
-            if (pollRef.current !== null) {
-              window.clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-            setSubmitting(false);
-            await loadHistory();
-
-            if (job.status === 'completed') {
-              showToast('Contenido listo para ver aquí o descargar a tu dispositivo.', 'success');
-            } else if (job.error_info) {
-              showToast(job.error_info.summary, 'error');
-            }
-          }
-        } catch (err) {
-          if (pollRef.current !== null) {
-            window.clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
-          setSubmitting(false);
-          showToast(err instanceof Error ? err.message : 'Error al consultar la descarga.', 'error');
-        }
-      };
-
-      void poll();
-      pollRef.current = window.setInterval(poll, 800);
-    },
-    [loadHistory, showToast]
-  );
 
   const handleInspectPreview = async () => {
     const cleanUrl = extractCleanUrl(url);
@@ -452,25 +532,31 @@ export default function App() {
       setUrl(cleanUrl);
     }
 
+    const reqId = previewReqIdRef.current + 1;
+    previewReqIdRef.current = reqId;
     setPreviewLoading(true);
     try {
       const preview = await apiRequest<PreviewData>('/api/preview', {
         method: 'POST',
         body: JSON.stringify({ url: cleanUrl, browser }),
       });
+      if (previewReqIdRef.current !== reqId) return;
       setPreviewData(preview);
       if (preview.suggested_mode) {
         setMode(preview.suggested_mode);
       }
       showToast('Vista previa cargada. Verifica el contenido antes de guardar.', 'success');
     } catch (err) {
+      if (previewReqIdRef.current !== reqId) return;
       setPreviewData(null);
       showToast(
         err instanceof Error ? err.message : 'No pudimos obtener la vista previa del enlace.',
         'error'
       );
     } finally {
-      setPreviewLoading(false);
+      if (previewReqIdRef.current === reqId) {
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -499,11 +585,13 @@ export default function App() {
           thumbnail_hint: previewData?.thumbnail_url || null,
         }),
       });
+      prevJobStatusesRef.current.set(job.job_id, job.status);
       setActiveJob(job);
-      startPollingJob(job.job_id);
+      setHistoryItems((prev) => [job, ...prev.filter((it) => it.job_id !== job.job_id)]);
     } catch (err) {
-      setSubmitting(false);
       showToast(err instanceof Error ? err.message : 'No se pudo iniciar la descarga.', 'error');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -539,7 +627,9 @@ export default function App() {
   const handleDeleteJob = async (jobId: string) => {
     try {
       await apiRequest(`/api/history/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+      prevJobStatusesRef.current.delete(jobId);
       setHistoryItems((prev) => prev.filter((it) => it.job_id !== jobId));
+      setActiveJob((prev) => (prev?.job_id === jobId ? null : prev));
       showToast('Elemento eliminado.', 'info');
     } catch {
       showToast('No se pudo eliminar el elemento.', 'error');
@@ -799,7 +889,7 @@ export default function App() {
                           className="inline-flex min-h-[46px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-500 disabled:opacity-60"
                         >
                           <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          <span>{submitting ? 'Guardando...' : 'Descargar'}</span>
+                          <span>{submitting ? 'Iniciando...' : 'Descargar'}</span>
                         </button>
                       </div>
                     </div>
@@ -1140,7 +1230,8 @@ export default function App() {
                                   ) : (
                                     <>
                                       <video
-                                        src={`${firstFile.stream_url}#t=0.5`}
+                                        src={firstFile.stream_url}
+                                        poster={item.thumbnail_url || undefined}
                                         muted
                                         playsInline
                                         preload="metadata"
@@ -1173,7 +1264,9 @@ export default function App() {
                                     ? 'Listo'
                                     : item.status === 'failed'
                                     ? 'Con error'
-                                    : 'Procesando'}
+                                    : item.status === 'queued'
+                                    ? 'En cola'
+                                    : 'Descargando'}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span>{item.platform || 'Web'}</span>
@@ -1210,6 +1303,23 @@ export default function App() {
                             </button>
                           </div>
                         </div>
+
+                        {(item.status === 'queued' || item.status === 'running') && (
+                          <div className="space-y-1.5 pt-1" aria-live="polite">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate text-slate-300">{item.status_message}</span>
+                              <span className="font-mono-tabular font-semibold text-indigo-300 shrink-0">
+                                {item.progress_percent.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className="h-full rounded-full bg-indigo-500 transition-[width] duration-300"
+                                style={{ width: `${Math.min(100, Math.max(0, item.progress_percent))}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         {item.error_info && (
                           <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs space-y-1">
@@ -1549,12 +1659,32 @@ export default function App() {
             </div>
 
             <div className="flex-1 overflow-auto bg-black/75 p-3 sm:p-5 flex items-center justify-center">
-              {playerFile.media_type === 'video' ? (
+              {playerError ? (
+                <div className="max-w-md rounded-2xl border border-rose-500/30 bg-slate-900 p-6 text-center space-y-3">
+                  <p className="text-sm font-semibold text-rose-200">{playerError}</p>
+                  <p className="text-xs text-slate-400">
+                    Puedes guardar el archivo directamente en tu dispositivo usando el botón «Descargar».
+                  </p>
+                  <a
+                    href={playerFile.download_url}
+                    download={playerFile.filename}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Descargar archivo</span>
+                  </a>
+                </div>
+              ) : playerFile.media_type === 'video' ? (
                 <video
+                  key={playerFile.stream_url}
                   src={playerFile.stream_url}
                   controls
                   autoPlay
                   playsInline
+                  preload="auto"
+                  onError={() =>
+                    setPlayerError('No se pudo reproducir este video dentro del navegador.')
+                  }
                   className="max-h-[72dvh] w-full rounded-xl bg-black"
                 />
               ) : playerFile.media_type === 'audio' ? (
@@ -1562,12 +1692,25 @@ export default function App() {
                   <p className="text-sm font-medium text-slate-200 break-words">
                     {playerFile.filename}
                   </p>
-                  <audio src={playerFile.stream_url} controls autoPlay className="w-full" />
+                  <audio
+                    key={playerFile.stream_url}
+                    src={playerFile.stream_url}
+                    controls
+                    autoPlay
+                    onError={() =>
+                      setPlayerError('No se pudo reproducir esta pista de audio aquí.')
+                    }
+                    className="w-full"
+                  />
                 </div>
               ) : (
                 <img
+                  key={playerFile.stream_url}
                   src={playerFile.stream_url}
                   alt={playerFile.filename}
+                  onError={() =>
+                    setPlayerError('No se pudo mostrar la imagen en el visor.')
+                  }
                   className="max-h-[74dvh] max-w-full rounded-xl object-contain"
                 />
               )}
