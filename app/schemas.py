@@ -157,13 +157,14 @@ class PreviewMediaItem(BaseModel):
 
 
 class HumanErrorInfo(BaseModel):
-    """Explicación legible de un error con causa y solución recomendada."""
+    """Explicación legible de un error con causa, detalle técnico y solución recomendada."""
 
     model_config = ConfigDict(extra="forbid")
 
     summary: str
     explanation: str
     suggestion: str
+    detail: str | None = None
 
 
 class PreviewResponse(BaseModel):

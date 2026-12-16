@@ -28,6 +28,7 @@ interface HumanErrorInfo {
   summary: string;
   explanation: string;
   suggestion: string;
+  detail?: string | null;
 }
 
 interface PreviewMediaItem {
@@ -2374,35 +2375,75 @@ async function runLocalOrStreamFfmpeg(
   await new Promise<void>((resolve, reject) => {
     const ff = spawn('ffmpeg', args, { shell: false });
     let stderrTail = '';
+    let lastActivityMs = Date.now();
+    let lastFileSize = 0;
+    let idleKilled = false;
+
+    const idleTimer = setInterval(() => {
+      try {
+        if (fs.existsSync(targetFile)) {
+          const sz = fs.statSync(targetFile).size;
+          if (sz > lastFileSize) {
+            lastFileSize = sz;
+            lastActivityMs = Date.now();
+          }
+        }
+      } catch {
+        // Ignorar errores transitorios de stat
+      }
+      if (Date.now() - lastActivityMs > 180_000) {
+        idleKilled = true;
+        try {
+          ff.kill('SIGKILL');
+        } catch {
+          // Ignorar
+        }
+      }
+    }, 5000);
 
     ff.stderr.on('data', (chunk: Buffer) => {
+      lastActivityMs = Date.now();
       const text = chunk.toString('utf-8');
-      stderrTail = (stderrTail + text).slice(-2000);
-      if (onProgress && durationSeconds && durationSeconds > 0) {
-        const timeMatch = text.match(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
-        if (timeMatch) {
-          const secs =
-            Number(timeMatch[1]) * 3600 +
-            Number(timeMatch[2]) * 60 +
-            Number(timeMatch[3]);
-          const pct = Math.min(98, Math.max(5, Math.round((secs / durationSeconds) * 100)));
-          onProgress(pct);
+      stderrTail = (stderrTail + text).slice(-2500);
+      if (onProgress) {
+        if (durationSeconds && durationSeconds > 0) {
+          const timeMatch = text.match(/time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
+          if (timeMatch) {
+            const secs =
+              Number(timeMatch[1]) * 3600 +
+              Number(timeMatch[2]) * 60 +
+              Number(timeMatch[3]);
+            const pct = Math.min(98, Math.max(5, Math.round((secs / durationSeconds) * 100)));
+            onProgress(pct);
+            return;
+          }
+        }
+        const sizeMatch = text.match(/size=\s*(\d+)(kB|KiB|MB|MiB)/i);
+        if (sizeMatch) {
+          onProgress(50);
         }
       }
     });
 
     ff.on('error', (err) => {
+      clearInterval(idleTimer);
       reject(new Error(`No se pudo iniciar ffmpeg: ${err.message}`));
     });
 
     ff.on('close', (code) => {
+      clearInterval(idleTimer);
       if (code === 0 && fs.existsSync(targetFile) && fs.statSync(targetFile).size > 0) {
         resolve();
         return;
       }
+      const tailClean = stderrTail.trim().split(/\r?\n/).slice(-4).join(' | ').slice(-360);
+      if (idleKilled) {
+        reject(new Error(`ffmpeg se detuvo por inactividad (180s sin avance). ${tailClean}`));
+        return;
+      }
       reject(
         new Error(
-          `No se pudo procesar el archivo multimedia (${code ?? 'error'}). ${stderrTail.trim().slice(-240)}`
+          `Error de ffmpeg (código ${code ?? 'desconocido'}): ${tailClean || 'archivo vacío o formato incompatible'}`
         )
       );
     });
@@ -2708,8 +2749,11 @@ async function downloadStreamToFile(
   let downloaded = 0;
   let totalExpected = 0;
   let lastError: Error | null = null;
+  let stalledAttempts = 0;
+  const maxStalledAttempts = 12;
 
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  while (stalledAttempts < maxStalledAttempts) {
+    const startOffset = downloaded;
     try {
       const reqHeaders: Record<string, string> = { ...headers };
       if (downloaded > 0) {
@@ -2727,12 +2771,12 @@ async function downloadStreamToFile(
       }
 
       if ((!resp.ok && resp.status !== 206) || !resp.body) {
-        throw new Error(`HTTP ${resp.status}`);
+        throw new Error(`HTTP ${resp.status} desde ${new URL(safeRemote).hostname}`);
       }
 
       const ct = (resp.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html')) {
-        throw new Error('La plataforma devolvió una página web en lugar del archivo multimedia.');
+        throw new Error('La plataforma devolvió una página web HTML en lugar del archivo multimedia.');
       }
 
       const isAppend = downloaded > 0 && resp.status === 206;
@@ -2760,21 +2804,35 @@ async function downloadStreamToFile(
       if (!totalExpected || downloaded >= totalExpected) {
         break;
       }
+      if (writtenNow >= 262_144) {
+        stalledAttempts = 0;
+      } else {
+        stalledAttempts += 1;
+      }
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error('Interrupción durante la descarga.');
+      const rawErr = err instanceof Error ? err : new Error('Interrupción durante la descarga.');
       if (fs.existsSync(destPath)) {
         downloaded = fs.statSync(destPath).size;
       }
-      if (/HTTP (?:400|401|403|404|410)/.test(lastError.message) || lastError.message.includes('página web')) {
+      const advancedBytes = downloaded - startOffset;
+      const doneMb = (downloaded / (1024 * 1024)).toFixed(1);
+      const totalSuffix = totalExpected > 0 ? ` de ${(totalExpected / (1024 * 1024)).toFixed(1)} MB` : '';
+      lastError = new Error(`Error tras ${doneMb} MB${totalSuffix}: ${rawErr.message}`);
+      if (/HTTP (?:400|401|403|404|410)/.test(rawErr.message) || rawErr.message.includes('HTML')) {
         throw lastError;
       }
-      await new Promise((res) => setTimeout(res, 500 * (attempt + 1)));
+      if (advancedBytes >= 262_144) {
+        stalledAttempts = 0;
+      } else {
+        stalledAttempts += 1;
+      }
+      await new Promise((res) => setTimeout(res, Math.min(4000, 400 * stalledAttempts)));
     }
   }
 
   const size = fs.existsSync(destPath) ? fs.statSync(destPath).size : 0;
-  if (size <= 0) {
-    throw lastError || new Error('El archivo descargado está vacío.');
+  if (size <= 0 || (totalExpected > 0 && size < totalExpected && lastError)) {
+    throw lastError || new Error('El archivo descargado quedó incompleto o vacío.');
   }
   return size;
 }
@@ -3192,6 +3250,7 @@ async function downloadInstagramJobItem(ctx: PlatformDownloadContext): Promise<D
     ];
 
     let saved = false;
+    let lastAttemptError: unknown = null;
     for (const hdrs of headerCandidates) {
       try {
         await downloadStreamToFile(safeRemote.toString(), tmpRaw, hdrs, 45000, (done, totalBytes) => {
@@ -3205,11 +3264,15 @@ async function downloadInstagramJobItem(ctx: PlatformDownloadContext): Promise<D
         });
         saved = true;
         break;
-      } catch {
-        // Siguiente cabecera
+      } catch (attemptErr) {
+        lastAttemptError = attemptErr;
       }
     }
-    if (!saved) return null;
+    if (!saved) {
+      throw lastAttemptError instanceof Error
+        ? lastAttemptError
+        : new Error('Instagram rechazó la descarga directa del archivo.');
+    }
 
     if (item.mediaType === 'video') {
       updateJob({ progress_percent: 85, status_message: 'Optimizando video compatible...' });
@@ -3267,6 +3330,7 @@ async function downloadFacebookJobItem(ctx: PlatformDownloadContext): Promise<Do
       { 'User-Agent': BROWSER_UA },
     ];
     let fetched = false;
+    let lastAttemptError: unknown = null;
     for (const hdrs of headerAttempts) {
       try {
         await downloadStreamToFile(targetUrl, tmpRaw, hdrs, 45000, (done, totalBytes) => {
@@ -3277,11 +3341,15 @@ async function downloadFacebookJobItem(ctx: PlatformDownloadContext): Promise<Do
         });
         fetched = true;
         break;
-      } catch {
-        // Reintentar sin Referer
+      } catch (attemptErr) {
+        lastAttemptError = attemptErr;
       }
     }
-    if (!fetched) return null;
+    if (!fetched) {
+      throw lastAttemptError instanceof Error
+        ? lastAttemptError
+        : new Error('Facebook rechazó la descarga directa del archivo.');
+    }
 
     if (item.mediaType === 'video') {
       updateJob({ progress_percent: 85, status_message: 'Optimizando video para reproducción web...' });
@@ -3422,6 +3490,7 @@ async function downloadTikTokJobItem(ctx: PlatformDownloadContext): Promise<Down
   try {
     updateJob({ progress_percent: 20, status_message: 'Descargando video de TikTok...' });
     let fetched = false;
+    let lastAttemptError: unknown = null;
     for (const candidateUrl of candidateUrls) {
       try {
         await downloadStreamToFile(candidateUrl, tmpRaw, { 'User-Agent': BROWSER_UA }, 45000, (done, totalBytes) => {
@@ -3432,11 +3501,15 @@ async function downloadTikTokJobItem(ctx: PlatformDownloadContext): Promise<Down
         });
         fetched = true;
         break;
-      } catch {
-        // Siguiente URL de respaldo
+      } catch (attemptErr) {
+        lastAttemptError = attemptErr;
       }
     }
-    if (!fetched) return null;
+    if (!fetched) {
+      throw lastAttemptError instanceof Error
+        ? lastAttemptError
+        : new Error('TikTok rechazó la descarga en todas las variantes disponibles.');
+    }
 
     updateJob({ progress_percent: 70, status_message: 'Asegurando formato universal H.264...' });
     await ensureBrowserPlayableMp4(tmpRaw, targetFile, durationSeconds, (pct) => {
@@ -4134,7 +4207,13 @@ async function startServer() {
     // Procesamiento asíncrono en segundo plano con métodos independientes por plataforma
     void (async () => {
       let lastPersistTime = 0;
+      let lastStage = 'Preparando descarga';
+      let lastPct = 5;
+      let lastStatusMsg = 'Preparando descarga...';
+
       const updateJob = (patch: Partial<DownloadJob>) => {
+        if (typeof patch.progress_percent === 'number') lastPct = patch.progress_percent;
+        if (typeof patch.status_message === 'string') lastStatusMsg = patch.status_message;
         if (!jobsStore.some((j) => j.job_id === jobId)) return;
         jobsStore = jobsStore.map((j) => (j.job_id === jobId ? { ...j, ...patch } : j));
         const nowMs = Date.now();
@@ -4145,15 +4224,20 @@ async function startServer() {
       };
 
       try {
+        lastStage = 'Extracción de enlaces';
         updateJob({ status: 'running', progress_percent: 15, status_message: 'Obteniendo archivos...' });
         const { preview, directItems, blockedReason } = await inspectUrlPreview(rawUrl);
 
         if (directItems.length === 0) {
-          const errInfo: HumanErrorInfo = blockedReason || {
+          const baseErr = blockedReason || {
             summary: 'Esta plataforma requiere el servicio local de escritorio',
             explanation: `${preview.platform} separa sus pistas de video y audio en flujos protegidos que necesitan procesamiento local para unirse en MP4.`,
             suggestion:
               'Ya pudiste validar su vista previa arriba. Ejecuta el servidor FastAPI local con ffmpeg para descargar archivos completos de esta plataforma.',
+          };
+          const errInfo: HumanErrorInfo = {
+            ...baseErr,
+            detail: baseErr.detail || `Plataforma: ${preview.platform} · Fase: ${lastStage} · Sin flujos directos descargables`,
           };
           updateJob({
             status: 'failed',
@@ -4167,7 +4251,7 @@ async function startServer() {
           addActivityLog({
             level: 'error',
             action: 'Descarga no completada',
-            message: errInfo.summary,
+            message: `${errInfo.summary} (${preview.platform})`,
             url: rawUrl,
             error_info: errInfo,
           });
@@ -4182,6 +4266,7 @@ async function startServer() {
         const stem = path.parse(baseTitle).name || 'media';
         const handler = selectPlatformDownloadHandler(preview.platform);
 
+        lastStage = `Descarga / Procesamiento (${preview.platform})`;
         for (let i = 0; i < directItems.length; i += 1) {
           const saved = await handler({
             jobId,
@@ -4201,7 +4286,7 @@ async function startServer() {
         }
 
         if (savedFiles.length === 0) {
-          throw new Error('No se pudieron guardar los archivos multimedia.');
+          throw new Error('La plataforma no devolvió ningún archivo válido al finalizar la transferencia.');
         }
 
         updateJob({
@@ -4222,11 +4307,31 @@ async function startServer() {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Error inesperado durante la descarga.';
+        const low = msg.toLowerCase();
+        let summary = 'No pudimos completar la descarga';
+        let suggestion = 'Revisa el detalle técnico e inténtalo de nuevo.';
+        if (low.includes('403')) {
+          summary = 'Acceso rechazado por el servidor (HTTP 403)';
+          suggestion = 'Refresca la vista previa para obtener un enlace nuevo y vuelve a descargar.';
+        } else if (low.includes('enospc') || low.includes('no space')) {
+          summary = 'Espacio insuficiente en disco';
+          suggestion = 'Libera almacenamiento antes de descargar archivos grandes.';
+        } else if (low.includes('inactividad') || low.includes('agotado') || low.includes('abort')) {
+          summary = 'La descarga se detuvo por corte o inactividad de red';
+          suggestion = 'Vuelve a intentarlo o elige una resolución más ligera si la red es inestable.';
+        } else if (low.includes('ffmpeg')) {
+          summary = 'Fallo al ensamblar o optimizar el video con ffmpeg';
+          suggestion = 'Consulta el detalle técnico para ver la línea exacta reportada por ffmpeg.';
+        }
+
+        const detail = `Plataforma: ${platform} · Fase: ${lastStage} · Progreso: ${lastPct}% (${lastStatusMsg})\n${msg}`;
         const errInfo: HumanErrorInfo = {
-          summary: 'No pudimos completar la descarga',
+          summary,
           explanation: msg,
-          suggestion: 'Comprueba que el enlace sea público e inténtalo nuevamente.',
+          suggestion,
+          detail,
         };
+        console.error(`[MediaVault ERROR] job=${jobId} ${detail}`);
         updateJob({
           status: 'failed',
           progress_percent: 0,
@@ -4237,7 +4342,7 @@ async function startServer() {
         addActivityLog({
           level: 'error',
           action: 'Error en descarga',
-          message: errInfo.summary,
+          message: `${errInfo.summary}: ${msg.slice(0, 140)}`,
           url: rawUrl,
           error_info: errInfo,
         });

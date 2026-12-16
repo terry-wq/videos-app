@@ -1,5 +1,37 @@
 [
   {
+    "log_id": "d6b2333c-5",
+    "timestamp": "2026-12-16T22:25:30.641Z",
+    "level": "info",
+    "action": "Elemento eliminado",
+    "message": "Se eliminó «Descarga de X (Twitter)» de la biblioteca.",
+    "url": "https://x.com/nonexistent_user_12345/status/9999999999999999999",
+    "error_info": null
+  },
+  {
+    "log_id": "a526c5dc-e",
+    "timestamp": "2026-12-16T22:25:30.298Z",
+    "level": "error",
+    "action": "Error en descarga",
+    "message": "No pudimos completar la descarga: No se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado.",
+    "url": "https://x.com/nonexistent_user_12345/status/9999999999999999999",
+    "error_info": {
+      "summary": "No pudimos completar la descarga",
+      "explanation": "No se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado.",
+      "suggestion": "Revisa el detalle técnico e inténtalo de nuevo.",
+      "detail": "Plataforma: X (Twitter) · Fase: Extracción de enlaces · Progreso: 15% (Obteniendo archivos...)\nNo se pudo obtener la publicación de X. Verifica que el enlace sea correcto, público y no haya sido eliminado."
+    }
+  },
+  {
+    "log_id": "a4f404d4-5",
+    "timestamp": "2026-12-16T22:25:21.571Z",
+    "level": "info",
+    "action": "Descarga iniciada",
+    "message": "Iniciando descarga desde X (Twitter).",
+    "url": "https://x.com/nonexistent_user_12345/status/9999999999999999999",
+    "error_info": null
+  },
+  {
     "log_id": "66df12b8-8",
     "timestamp": "2026-12-16T22:02:32.722Z",
     "level": "info",
@@ -2300,33 +2332,6 @@
     "action": "Vista previa validada",
     "message": "Se validó «Meet MyCookieJar & Cookie Daddy: The Couple Turning Tech Careers Into an Adult I» en Pornhub.",
     "url": "https://www.pornhub.com/view_video.php?viewkey=6a70199b26ffe",
-    "error_info": null
-  },
-  {
-    "log_id": "0ef8eb1c-8",
-    "timestamp": "2026-12-14T23:05:54.431Z",
-    "level": "info",
-    "action": "Vista previa validada",
-    "message": "Se validó «Myra Moans Gets Ready: Makeup BTS + Sit-Down Interview» en Pornhub.",
-    "url": "https://www.pornhub.com/view_video.php?viewkey=6a9b54b04f53f",
-    "error_info": null
-  },
-  {
-    "log_id": "956d5f69-d",
-    "timestamp": "2026-12-14T23:05:53.883Z",
-    "level": "info",
-    "action": "Vista previa validada",
-    "message": "Se validó «Podcast subtitled with hot brazilian model» en Pornhub.",
-    "url": "https://www.pornhub.com/view_video.php?viewkey=6a46ec3e259f3",
-    "error_info": null
-  },
-  {
-    "log_id": "7b7384cb-2",
-    "timestamp": "2026-12-14T23:05:53.578Z",
-    "level": "info",
-    "action": "Vista previa validada",
-    "message": "Se validó «Recognizing & Addressing Exploitative Behavior» en Pornhub.",
-    "url": "https://www.pornhub.com/view_video.php?viewkey=6a7b87ee067c5",
     "error_info": null
   }
 ]

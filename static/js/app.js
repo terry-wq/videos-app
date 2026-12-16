@@ -83,6 +83,8 @@
     activeErrorSummary: /** @type {HTMLElement} */ (document.getElementById("active-error-summary")),
     activeErrorExplanation: /** @type {HTMLElement} */ (document.getElementById("active-error-explanation")),
     activeErrorSuggestion: /** @type {HTMLElement} */ (document.getElementById("active-error-suggestion")),
+    activeErrorDetailWrap: document.getElementById("active-error-detail-wrap"),
+    activeErrorDetail: document.getElementById("active-error-detail"),
 
     historyContainer: /** @type {HTMLElement} */ (document.getElementById("history-container")),
     historySearch: /** @type {HTMLInputElement} */ (document.getElementById("history-search")),
@@ -477,6 +479,15 @@
       els.activeErrorSummary.textContent = job.error_info.summary;
       els.activeErrorExplanation.textContent = job.error_info.explanation;
       els.activeErrorSuggestion.textContent = `Sugerencia: ${job.error_info.suggestion}`;
+      if (els.activeErrorDetailWrap && els.activeErrorDetail) {
+        if (job.error_info.detail) {
+          els.activeErrorDetail.textContent = job.error_info.detail;
+          els.activeErrorDetailWrap.classList.remove("hidden");
+        } else {
+          els.activeErrorDetail.textContent = "";
+          els.activeErrorDetailWrap.classList.add("hidden");
+        }
+      }
       els.activeErrorBox.classList.remove("hidden");
     } else if (job.status === "completed") {
       els.activeProgressBar.classList.remove("bg-indigo-500", "bg-rose-500", "progress-shimmer");
@@ -860,6 +871,19 @@
       sug.className = "text-amber-200";
       sug.textContent = `Sugerencia: ${item.error_info.suggestion}`;
       errBox.append(sum, exp, sug);
+      if (item.error_info.detail) {
+        const det = document.createElement("details");
+        det.className = "pt-1";
+        const detSum = document.createElement("summary");
+        detSum.className = "cursor-pointer text-[11px] font-medium text-rose-300/90 hover:text-rose-200";
+        detSum.textContent = "Ver detalle técnico del fallo";
+        const pre = document.createElement("pre");
+        pre.className =
+          "mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-slate-950/80 p-2 font-mono text-[11px] leading-relaxed text-slate-300";
+        pre.textContent = item.error_info.detail;
+        det.append(detSum, pre);
+        errBox.appendChild(det);
+      }
       card.appendChild(errBox);
     }
 
@@ -1119,6 +1143,13 @@
         pSug.className = "text-amber-200";
         pSug.textContent = `Cómo resolverlo: ${entry.error_info.suggestion}`;
         body.append(pExp, pSug);
+        if (entry.error_info.detail) {
+          const pre = document.createElement("pre");
+          pre.className =
+            "mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-slate-950/80 p-2 font-mono text-[11px] leading-relaxed text-slate-300";
+          pre.textContent = entry.error_info.detail;
+          body.appendChild(pre);
+        }
         details.append(summary, body);
         row.appendChild(details);
       }

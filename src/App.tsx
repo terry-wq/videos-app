@@ -33,6 +33,7 @@ interface HumanErrorInfo {
   summary: string;
   explanation: string;
   suggestion: string;
+  detail?: string | null;
 }
 
 interface PreviewMediaItem {
@@ -1124,6 +1125,16 @@ export default function App() {
                         <p className="text-amber-200 pt-0.5">
                           Sugerencia: {activeJob.error_info.suggestion}
                         </p>
+                        {activeJob.error_info.detail && (
+                          <details className="pt-1">
+                            <summary className="cursor-pointer text-[11px] font-medium text-rose-300/90 hover:text-rose-200">
+                              Ver detalle técnico del fallo
+                            </summary>
+                            <pre className="mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-slate-950/80 p-2 font-mono text-[11px] leading-relaxed text-slate-300">
+                              {activeJob.error_info.detail}
+                            </pre>
+                          </details>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1328,6 +1339,16 @@ export default function App() {
                             <p className="text-amber-200">
                               Sugerencia: {item.error_info.suggestion}
                             </p>
+                            {item.error_info.detail && (
+                              <details className="pt-1">
+                                <summary className="cursor-pointer text-[11px] font-medium text-rose-300/90 hover:text-rose-200">
+                                  Ver detalle técnico del fallo
+                                </summary>
+                                <pre className="mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-slate-950/80 p-2 font-mono text-[11px] leading-relaxed text-slate-300">
+                                  {item.error_info.detail}
+                                </pre>
+                              </details>
+                            )}
                           </div>
                         )}
 
@@ -1599,13 +1620,18 @@ export default function App() {
                     {entry.error_info && (
                       <details className="rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-xs">
                         <summary className="cursor-pointer font-medium text-rose-200">
-                          Ver explicación y solución recomendada
+                          Ver explicación, detalle técnico y solución recomendada
                         </summary>
-                        <div className="mt-2 space-y-1 text-slate-300">
+                        <div className="mt-2 space-y-1.5 text-slate-300">
                           <p>{entry.error_info.explanation}</p>
                           <p className="text-amber-200">
                             Cómo resolverlo: {entry.error_info.suggestion}
                           </p>
+                          {entry.error_info.detail && (
+                            <pre className="mt-1.5 whitespace-pre-wrap break-words rounded-lg border border-rose-500/20 bg-slate-950/80 p-2 font-mono text-[11px] leading-relaxed text-slate-300">
+                              {entry.error_info.detail}
+                            </pre>
+                          )}
                         </div>
                       </details>
                     )}

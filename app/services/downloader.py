@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -47,7 +48,8 @@ ACTIVITY_LOG_FILE = DOWNLOADS_DIR / ".activity_log.json"
 
 MAX_HISTORY_ITEMS = 80
 MAX_LOG_ENTRIES = 250
-PROCESS_TIMEOUT_SECONDS = 600
+IDLE_TIMEOUT_SECONDS = 180
+PROCESS_TIMEOUT_SECONDS = 7200
 PREVIEW_TIMEOUT_SECONDS = 45
 
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -203,16 +205,91 @@ def detect_cookie_lock_warning(log_text: str, browser: BrowserType) -> str | Non
     return None
 
 
-def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.NONE) -> HumanErrorInfo:
-    """Traduce errores técnicos a explicaciones claras y soluciones para cualquier persona."""
+def _extract_diagnostic_detail(
+    log_text: str,
+    *,
+    platform: str = "",
+    stage: str = "",
+    return_code: int | None = None,
+    last_progress: str = "",
+) -> str | None:
+    """Extrae líneas clave de fallo, fase y estado técnico para el registro de errores."""
+    lines = [ln.strip() for ln in log_text.splitlines() if ln.strip()]
+    error_lines: list[str] = []
+    markers = (
+        "error:",
+        "http error",
+        "unable to",
+        "failed",
+        "timed out",
+        "timeout",
+        "incomplete",
+        "connection",
+        "reset by peer",
+        "no space left",
+        "permission",
+        "inactividad",
+        "ffmpeg",
+        "exception",
+        "traceback",
+        "errno",
+    )
+    for ln in lines:
+        low = ln.lower()
+        if any(m in low for m in markers):
+            error_lines.append(ln)
+
+    selected = error_lines[-4:] if error_lines else lines[-4:]
+    meta_parts: list[str] = []
+    if platform:
+        meta_parts.append(f"Plataforma: {platform}")
+    if stage:
+        meta_parts.append(f"Fase: {stage}")
+    if last_progress:
+        meta_parts.append(f"Último estado: {last_progress}")
+    if return_code is not None:
+        meta_parts.append(f"Código: {return_code}")
+
+    header = " · ".join(meta_parts)
+    body = " | ".join(selected)
+    combined = f"{header}\n{body}".strip() if header and body else (header or body)
+    return combined[:700] if combined else None
+
+
+def translate_error_for_human(
+    log_text: str,
+    browser: BrowserType = BrowserType.NONE,
+    *,
+    platform: str = "",
+    stage: str = "",
+    return_code: int | None = None,
+    last_progress: str = "",
+) -> HumanErrorInfo:
+    """Traduce errores técnicos a explicaciones claras incluyendo detalle real del fallo."""
     lowered = log_text.lower()
     cookie_warning = detect_cookie_lock_warning(log_text, browser)
+    detail = _extract_diagnostic_detail(
+        log_text,
+        platform=platform,
+        stage=stage,
+        return_code=return_code,
+        last_progress=last_progress,
+    )
 
     if cookie_warning:
         return HumanErrorInfo(
             summary="No pudimos leer tu sesión del navegador",
             explanation=cookie_warning,
             suggestion="Cierra completamente el navegador elegido e inténtalo de nuevo, o cambia a Firefox.",
+            detail=detail,
+        )
+
+    if any(k in lowered for k in ("no space left on device", "disk full", "enospc")):
+        return HumanErrorInfo(
+            summary="Espacio insuficiente en el disco",
+            explanation="El almacenamiento local se quedó sin espacio disponible mientras se guardaba el archivo.",
+            suggestion="Libera espacio en la unidad donde está la carpeta downloads y vuelve a intentarlo.",
+            detail=detail,
         )
 
     if any(k in lowered for k in ("geo-restricted", "not available in your country", "geoblocked", "country")):
@@ -220,6 +297,7 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             summary="Video bloqueado por región geográfica",
             explanation="La plataforma restringe la reproducción de este video en la ubicación actual de tu red.",
             suggestion="Verifica si puedes abrirlo directamente en tu navegador desde tu red actual.",
+            detail=detail,
         )
 
     if any(k in lowered for k in ("sign in", "login required", "private", "members-only", "protected tweets", "confirm your age")):
@@ -227,6 +305,15 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             summary="Este contenido requiere sesión iniciada",
             explanation="La publicación es privada, restringida por edad o visible solo para usuarios registrados.",
             suggestion="Selecciona el navegador donde tienes tu cuenta abierta en el apartado 'Sesión del navegador' y vuelve a intentarlo.",
+            detail=detail,
+        )
+
+    if any(k in lowered for k in ("http error 403", "forbidden", "status 403", "403 forbidden")):
+        return HumanErrorInfo(
+            summary="La plataforma rechazó la transferencia (HTTP 403)",
+            explanation="El servidor bloqueó la petición o expiró el enlace temporal firmado durante la descarga.",
+            suggestion="Vuelve a generar la vista previa para refrescar el enlace o activa la sesión de tu navegador.",
+            detail=detail,
         )
 
     if any(k in lowered for k in ("404", "not found", "has been deleted", "unavailable", "does not exist", "removed")):
@@ -234,6 +321,7 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             summary="La publicación no existe o fue eliminada",
             explanation="La plataforma indica que el enlace ya no está disponible públicamente o fue borrado por su autor.",
             suggestion="Verifica que el enlace esté completo y que puedas abrirlo directamente en una pestaña.",
+            detail=detail,
         )
 
     if any(k in lowered for k in ("429", "too many requests", "rate limit", "try again later")):
@@ -241,13 +329,45 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             summary="Límite temporal de solicitudes alcanzado",
             explanation="La plataforma detectó varias consultas seguidas y pausó temporalmente el acceso.",
             suggestion="Espera unos minutos antes de reintentar o usa la sesión de tu navegador para evitar límites de invitado.",
+            detail=detail,
         )
 
-    if any(k in lowered for k in ("timed out", "timeout", "connection", "name resolution", "network", "ssl", "reset by peer")):
+    if any(k in lowered for k in ("inactividad", "sin progreso", "tiempo de espera")):
         return HumanErrorInfo(
-            summary="Problema de conexión con la plataforma",
-            explanation="No se pudo completar la comunicación con el servidor de origen dentro del tiempo esperado.",
-            suggestion="Revisa tu conexión a internet o intenta nuevamente en unos segundos.",
+            summary="La transferencia se detuvo sin recibir datos",
+            explanation="La conexión dejó de enviar bytes durante varios minutos (posible corte de red o bloqueo del servidor de medios).",
+            suggestion="Revisa el detalle técnico e inténtalo de nuevo o prueba una resolución inferior.",
+            detail=detail,
+        )
+
+    if any(
+        k in lowered
+        for k in (
+            "timed out",
+            "timeout",
+            "connection",
+            "name resolution",
+            "network",
+            "ssl",
+            "reset by peer",
+            "incompleteread",
+            "broken pipe",
+            "eof occurred",
+        )
+    ):
+        return HumanErrorInfo(
+            summary="Interrupción de conexión durante la descarga",
+            explanation="El servidor cortó o dejó de responder a mitad de la transferencia del archivo.",
+            suggestion="Inténtalo de nuevo (yt-dlp reanudará si el archivo es compatible) o selecciona una calidad menor.",
+            detail=detail,
+        )
+
+    if any(k in lowered for k in ("ffmpeg", "postprocessing", "merger", "unable to merge", "moov atom")):
+        return HumanErrorInfo(
+            summary="Error al ensamblar el archivo con ffmpeg",
+            explanation="Se descargaron los datos pero falló la unión o conversión final de video y audio.",
+            suggestion="Revisa el detalle técnico en el registro para verificar si faltan códecs, memoria o espacio en disco.",
+            detail=detail,
         )
 
     if any(k in lowered for k in ("unsupported url", "no video formats", "no media found", "there is no video")):
@@ -255,19 +375,14 @@ def translate_error_for_human(log_text: str, browser: BrowserType = BrowserType.
             summary="No encontramos archivos multimedia descargables",
             explanation="La página no contiene un video, audio o galería compatible con extracción directa.",
             suggestion="Asegúrate de copiar el enlace directo de la publicación (no de la página principal ni de una búsqueda).",
-        )
-
-    if "tiempo de espera agotado" in lowered:
-        return HumanErrorInfo(
-            summary="La operación tardó demasiado en responder",
-            explanation="El archivo es muy pesado o el servidor remoto está respondiendo con extrema lentitud.",
-            suggestion="Prueba seleccionar una resolución menor o inténtalo de nuevo más tarde.",
+            detail=detail,
         )
 
     return HumanErrorInfo(
         summary="No pudimos procesar este enlace",
-        explanation="La plataforma cambió temporalmente su formato o bloqueó la extracción automática.",
-        suggestion="Comprueba que el enlace sea público, actualiza yt-dlp si es necesario o añade la sesión de tu navegador.",
+        explanation="Ocurrió un error al descargar o procesar este recurso desde la plataforma.",
+        suggestion="Abre el detalle técnico para ver el motivo exacto, actualiza yt-dlp si aplica o prueba con cookies del navegador.",
+        detail=detail,
     )
 
 
@@ -292,12 +407,30 @@ def _is_gallery_fallback_candidate(stderr_log: str, url: str) -> bool:
     return any(marker in lowered for marker in fallback_markers)
 
 
+def _dir_total_bytes(watch_dir: Path | None) -> int:
+    if watch_dir is None or not watch_dir.exists():
+        return 0
+    total = 0
+    try:
+        for p in watch_dir.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
 def _run_subprocess_streaming(
     cmd: list[str],
     on_line: Callable[[str], None] | None = None,
     timeout_seconds: int = PROCESS_TIMEOUT_SECONDS,
+    idle_timeout_seconds: int = IDLE_TIMEOUT_SECONDS,
+    watch_dir: Path | None = None,
 ) -> tuple[int, str]:
-    """Ejecuta un subproceso sin bloqueo de shell y captura salida en tiempo real."""
+    """Ejecuta un subproceso monitorizando inactividad real (salida y bytes en disco) sin cortar descargas grandes activas."""
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
 
@@ -314,34 +447,69 @@ def _run_subprocess_streaming(
     )
 
     output_lines: list[str] = []
-    timed_out = False
+    stop_event = threading.Event()
+    kill_reason: list[str] = []
+    activity_lock = threading.Lock()
+    start_time = time.monotonic()
+    last_activity = [start_time]
+    last_bytes = [_dir_total_bytes(watch_dir)]
 
-    def _timeout_killer() -> None:
-        nonlocal timed_out
-        timed_out = True
-        try:
-            process.kill()
-        except OSError:
-            pass
+    def _touch_activity() -> None:
+        with activity_lock:
+            last_activity[0] = time.monotonic()
 
-    timer = threading.Timer(timeout_seconds, _timeout_killer)
-    timer.start()
+    def _watchdog() -> None:
+        while not stop_event.wait(3.0):
+            now = time.monotonic()
+            cur_bytes = _dir_total_bytes(watch_dir)
+            with activity_lock:
+                if cur_bytes > last_bytes[0]:
+                    last_bytes[0] = cur_bytes
+                    last_activity[0] = now
+                idle_elapsed = now - last_activity[0]
+
+            if idle_elapsed >= idle_timeout_seconds:
+                kill_reason.append(
+                    f"Tiempo de espera por inactividad agotado ({idle_timeout_seconds}s sin progreso ni datos nuevos en disco)."
+                )
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                return
+
+            if (now - start_time) >= timeout_seconds:
+                kill_reason.append(
+                    f"Tiempo máximo total excedido ({timeout_seconds}s ejecutando el proceso)."
+                )
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                return
+
+    watcher = threading.Thread(target=_watchdog, daemon=True)
+    watcher.start()
 
     try:
         if process.stdout is not None:
             for raw_line in process.stdout:
+                _touch_activity()
                 line = raw_line.rstrip("\r\n")
                 output_lines.append(line)
+                if len(output_lines) > 400:
+                    output_lines = output_lines[-400:]
                 if on_line is not None:
                     on_line(line)
         return_code = process.wait()
     finally:
-        timer.cancel()
+        stop_event.set()
+        watcher.join(timeout=1.0)
         if process.stdout is not None:
             process.stdout.close()
 
-    if timed_out:
-        output_lines.append("Tiempo de espera agotado al ejecutar el proceso.")
+    if kill_reason:
+        output_lines.append(kill_reason[0])
         return -1, "\n".join(output_lines)
 
     return return_code, "\n".join(output_lines)
@@ -743,15 +911,24 @@ class YtDlpStrategy(DownloaderStrategy):
             "--no-warnings",
             "--no-exec",
             "--no-overwrites",
+            "--continue",
             "--restrict-filenames",
             "--concurrent-fragments",
             "4",
             "--retries",
-            "10",
+            "15",
             "--fragment-retries",
-            "10",
+            "15",
+            "--extractor-retries",
+            "5",
+            "--file-access-retries",
+            "5",
+            "--retry-sleep",
+            "http:exp=1:10",
+            "--retry-sleep",
+            "fragment:exp=1:10",
             "--socket-timeout",
-            "30",
+            "45",
             "--newline",
             "--no-color",
             "--paths",
@@ -864,33 +1041,40 @@ class YtDlpStrategy(DownloaderStrategy):
         on_progress: Callable[[float, str], None],
     ) -> StrategyOutcome:
         cmd = self._build_command(url, target_dir, request)
+        platform = detect_platform_name(url)
+        stage_state = {"stage": "Extracción / Descarga", "last_progress": ""}
 
         def _handle_line(line: str) -> None:
             match = _PROGRESS_REGEX.search(line)
             if match:
                 pct = min(98.0, max(5.0, float(match.group(1))))
+                stage_state["stage"] = "Descargando medios"
+                stage_state["last_progress"] = line.strip()[:120]
                 on_progress(pct, f"Descargando archivo ({pct:.0f}%)...")
-            elif "[ExtractAudio]" in line or "[Merger]" in line:
+            elif "[ExtractAudio]" in line or "[Merger]" in line or "[Fixup" in line:
+                stage_state["stage"] = "Combinando / Convirtiendo formato"
+                stage_state["last_progress"] = line.strip()[:120]
                 on_progress(95.0, "Optimizando formato final...")
 
         on_progress(8.0, "Preparando descarga...")
         return_code, combined_log = await run_in_threadpool(
-            _run_subprocess_streaming, cmd, _handle_line
+            lambda: _run_subprocess_streaming(cmd, _handle_line, watch_dir=target_dir)
         )
 
         # Reintento limpio para YouTube si player_client explícito no devolvió formatos
         if (
             return_code != 0
-            and detect_platform_name(url) == "YouTube"
+            and platform == "YouTube"
             and detect_cookie_lock_warning(combined_log, request.browser) is None
             and "requested format is not available" in combined_log.lower()
         ):
+            stage_state["stage"] = "Reintento YouTube automático"
             on_progress(12.0, "Reintentando YouTube con selector automático...")
             fallback_cmd = self._build_youtube_command(
                 url, target_dir, request, use_client_args=False
             )
             return_code, combined_log = await run_in_threadpool(
-                _run_subprocess_streaming, fallback_cmd, _handle_line
+                lambda: _run_subprocess_streaming(fallback_cmd, _handle_line, watch_dir=target_dir)
             )
 
         cookie_warning = detect_cookie_lock_warning(combined_log, request.browser)
@@ -909,7 +1093,14 @@ class YtDlpStrategy(DownloaderStrategy):
             stderr_log=combined_log,
             cookie_warning=cookie_warning,
             should_fallback=should_fallback,
-            error_info=translate_error_for_human(combined_log, request.browser),
+            error_info=translate_error_for_human(
+                combined_log,
+                request.browser,
+                platform=platform,
+                stage=stage_state["stage"],
+                return_code=return_code,
+                last_progress=stage_state["last_progress"],
+            ),
         )
 
 
@@ -943,6 +1134,7 @@ class GalleryDlStrategy(DownloaderStrategy):
     ) -> StrategyOutcome:
         cmd = self._build_command(url, target_dir, request)
         discovered_count = 0
+        platform = detect_platform_name(url)
 
         def _handle_line(line: str) -> None:
             nonlocal discovered_count
@@ -953,7 +1145,7 @@ class GalleryDlStrategy(DownloaderStrategy):
 
         on_progress(15.0, "Extrayendo galería de imágenes...")
         return_code, combined_log = await run_in_threadpool(
-            _run_subprocess_streaming, cmd, _handle_line
+            lambda: _run_subprocess_streaming(cmd, _handle_line, watch_dir=target_dir)
         )
 
         cookie_warning = detect_cookie_lock_warning(combined_log, request.browser)
@@ -971,7 +1163,14 @@ class GalleryDlStrategy(DownloaderStrategy):
             stderr_log=combined_log,
             cookie_warning=cookie_warning,
             should_fallback=False,
-            error_info=translate_error_for_human(combined_log, request.browser),
+            error_info=translate_error_for_human(
+                combined_log,
+                request.browser,
+                platform=platform,
+                stage="Galería (gallery-dl)",
+                return_code=return_code,
+                last_progress=f"{discovered_count} archivos" if discovered_count else "",
+            ),
         )
 
 
@@ -1834,17 +2033,38 @@ class MediaDownloaderService:
                             headers={"User-Agent": _BROWSER_UA, "Referer": "https://www.instagram.com/"},
                         )
                         with urllib.request.urlopen(req, timeout=45) as resp:  # noqa: S310
-                            data = resp.read()
-                            if data and "text/html" not in (resp.headers.get("Content-Type") or "").lower():
-                                out_path.write_bytes(data)
-                                saved += 1
+                            if "text/html" not in (resp.headers.get("Content-Type") or "").lower():
+                                with out_path.open("wb") as fp:
+                                    written_bytes = 0
+                                    while True:
+                                        chunk = resp.read(65536)
+                                        if not chunk:
+                                            break
+                                        fp.write(chunk)
+                                        written_bytes += len(chunk)
+                                if written_bytes > 0:
+                                    saved += 1
+                                elif out_path.exists():
+                                    out_path.unlink(missing_ok=True)
                     return saved
 
                 saved_count = await run_in_threadpool(_save_direct_slides)
                 if saved_count > 0:
                     return StrategyOutcome(success=True, used_gallery_engine=len(slides) > 1)
-            except Exception:
-                pass
+            except Exception as ig_exc:
+                err_log = f"{outcome.stderr_log}\nExtractor directo Instagram: {ig_exc}".strip()
+                return StrategyOutcome(
+                    success=False,
+                    used_gallery_engine=False,
+                    stderr_log=err_log,
+                    cookie_warning=outcome.cookie_warning,
+                    error_info=translate_error_for_human(
+                        err_log,
+                        request.browser,
+                        platform="Instagram",
+                        stage="Extractor directo de respaldo",
+                    ),
+                )
         return outcome
 
     async def _download_facebook_job(
@@ -1884,8 +2104,14 @@ class MediaDownloaderService:
                         "-y",
                         "-http_persistent",
                         "0",
+                        "-reconnect",
+                        "1",
+                        "-reconnect_streamed",
+                        "1",
+                        "-reconnect_delay_max",
+                        "3",
                         "-rw_timeout",
-                        "15000000",
+                        "30000000",
                         "-user_agent",
                         _BROWSER_UA,
                         "-headers",
@@ -1898,16 +2124,49 @@ class MediaDownloaderService:
                     else:
                         ff_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(out_path)])
 
+                    ph_dur = ph_info.get("duration") if isinstance(ph_info.get("duration"), (int, float)) else None
+
+                    def _on_ff_line(line: str) -> None:
+                        tm = re.search(r"time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)", line)
+                        if tm and ph_dur and ph_dur > 0:
+                            secs = int(tm.group(1)) * 3600 + int(tm.group(2)) * 60 + float(tm.group(3))
+                            pct = min(97.0, max(30.0, 30.0 + (secs / ph_dur) * 67.0))
+                            progress_cb(pct, f"Descargando flujo directo ({pct:.0f}%)...")
+
                     progress_cb(30.0, "Descargando flujo directo...")
-                    ff_rc, ff_log = await run_in_threadpool(_run_subprocess_streaming, ff_cmd, None)
+                    ff_rc, ff_log = await run_in_threadpool(
+                        lambda: _run_subprocess_streaming(ff_cmd, _on_ff_line, watch_dir=job_dir)
+                    )
                     if ff_rc == 0 and out_path.exists() and out_path.stat().st_size > 0:
                         outcome = StrategyOutcome(success=True, used_gallery_engine=False, stdout_log=ff_log)
+                    else:
+                        combined = f"{outcome.stderr_log}\n--- Respaldo directo ffmpeg (rc={ff_rc}) ---\n{ff_log}".strip()
+                        outcome = StrategyOutcome(
+                            success=False,
+                            used_gallery_engine=False,
+                            stderr_log=combined,
+                            cookie_warning=outcome.cookie_warning,
+                            error_info=translate_error_for_human(
+                                combined,
+                                request.browser,
+                                platform="Pornhub",
+                                stage="Respaldo directo ffmpeg",
+                                return_code=ff_rc,
+                            ),
+                        )
             except Exception as ph_dl_exc:
+                err_log = f"{outcome.stderr_log}\nRespaldo Pornhub: {ph_dl_exc}".strip()
                 outcome = StrategyOutcome(
                     success=False,
                     used_gallery_engine=False,
-                    stderr_log=f"{outcome.stderr_log}\n{ph_dl_exc}",
-                    error_info=translate_error_for_human(str(ph_dl_exc), request.browser),
+                    stderr_log=err_log,
+                    cookie_warning=outcome.cookie_warning,
+                    error_info=translate_error_for_human(
+                        err_log,
+                        request.browser,
+                        platform="Pornhub",
+                        stage="Extractor directo de respaldo",
+                    ),
                 )
         return outcome
 
@@ -2007,10 +2266,23 @@ class MediaDownloaderService:
         else:
             if not files:
                 shutil.rmtree(job_dir, ignore_errors=True)
+            fallback_detail = _extract_diagnostic_detail(
+                outcome.stderr_log or outcome.stdout_log or "",
+                platform=platform,
+                stage="Recolección de archivos" if outcome.success else "Ejecución de descarga",
+            )
             err_info = outcome.error_info or HumanErrorInfo(
                 summary="No se obtuvieron archivos del enlace",
                 explanation="La plataforma no devolvió contenido multimedia compatible.",
                 suggestion="Verifica el enlace con 'Vista previa' o selecciona la sesión de tu navegador.",
+                detail=fallback_detail,
+            )
+            if err_info.detail is None and fallback_detail:
+                err_info = err_info.model_copy(update={"detail": fallback_detail})
+            print(
+                f"[MediaVault ERROR] job={job_id} platform={platform} summary={err_info.summary!r} detail={err_info.detail!r}",
+                file=sys.stderr,
+                flush=True,
             )
             self._update_job(
                 job_id,
@@ -2021,10 +2293,13 @@ class MediaDownloaderService:
                 cookie_warning=outcome.cookie_warning,
                 completed_at=now,
             )
+            log_msg = err_info.summary
+            if err_info.detail:
+                log_msg = f"{err_info.summary} ({err_info.detail.splitlines()[-1][:140]})"
             self.record_log(
                 level=LogLevel.ERROR,
                 action="Error en descarga",
-                message=err_info.summary,
+                message=log_msg,
                 url=url_str,
                 error_info=err_info,
             )
